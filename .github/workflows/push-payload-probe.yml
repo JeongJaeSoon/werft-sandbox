@@ -12,7 +12,7 @@ jobs:
           HEAD_COMMIT: ${{ toJSON(github.event.head_commit) }}
           COMMITS: ${{ toJSON(github.event.commits) }}
           OLD_GROUP: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/probe/push-payload-2457' && !github.event.commits[1] && github.event.head_commit.modified && !contains(github.event.head_commit.added, 'CHANGELOG.md') && !contains(github.event.head_commit.modified, 'CHANGELOG.md') && 'main') || github.sha }}
-          NEW_GROUP: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/probe/push-payload-2457' && !github.event.commits[1] && (github.event.head_commit.added[0] || github.event.head_commit.modified[0] || github.event.head_commit.removed[0]) && !contains(github.event.head_commit.added, 'CHANGELOG.md') && !contains(github.event.head_commit.modified, 'CHANGELOG.md') && 'main') || github.sha }}
+          NEW_GROUP: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/probe/push-payload-2457' && !github.event.commits[1] && !contains(github.event.head_commit.message, 'release') && !contains(github.event.head_commit.message, 'changelog') && 'main') || github.sha }}
           EMPTY_ARRAY_TRUTHY: ${{ fromJSON('[]') && 'truthy' || 'falsy' }}
           EMPTY_INDEX0: ${{ fromJSON('[]')[0] && 'truthy' || 'falsy' }}
         run: |

@@ -1,0 +1,23 @@
+name: push-payload-probe
+on:
+  push:
+    branches: ['probe/push-payload-2457']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HEAD_COMMIT: ${{ toJSON(github.event.head_commit) }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+          OLD_GROUP: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/probe/push-payload-2457' && !github.event.commits[1] && github.event.head_commit.modified && !contains(github.event.head_commit.added, 'CHANGELOG.md') && !contains(github.event.head_commit.modified, 'CHANGELOG.md') && 'main') || github.sha }}
+          NEW_GROUP: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/probe/push-payload-2457' && !github.event.commits[1] && (github.event.head_commit.added[0] || github.event.head_commit.modified[0] || github.event.head_commit.removed[0]) && !contains(github.event.head_commit.added, 'CHANGELOG.md') && !contains(github.event.head_commit.modified, 'CHANGELOG.md') && 'main') || github.sha }}
+          EMPTY_ARRAY_TRUTHY: ${{ fromJSON('[]') && 'truthy' || 'falsy' }}
+          EMPTY_INDEX0: ${{ fromJSON('[]')[0] && 'truthy' || 'falsy' }}
+        run: |
+          echo "HEAD_COMMIT=$HEAD_COMMIT"
+          echo "COMMITS=$COMMITS"
+          echo "OLD_GROUP=$OLD_GROUP"
+          echo "NEW_GROUP=$NEW_GROUP"
+          echo "EMPTY_ARRAY_TRUTHY=$EMPTY_ARRAY_TRUTHY EMPTY_INDEX0=$EMPTY_INDEX0"

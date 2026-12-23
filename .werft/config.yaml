@@ -3,9 +3,9 @@ tools:
   node: "24"
 env:
   NODE_ENV: test
-  WERFT_CHECK: fake-value-alpha
+  WERFT_CHECK: fake-value-beta
 setup:
   - npm ci
-  - echo setup-alpha > /tmp/werft-setup-ran
+  - echo setup-beta > /tmp/werft-setup-ran
 start:
   - echo started > /tmp/werft-start-ran

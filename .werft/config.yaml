@@ -1,3 +1,6 @@
 version: 1
 setup:
-  - "false"
+  - "true"
+  - echo setup-gamma > /tmp/werft-setup-ran
+start:
+  - echo started > /tmp/werft-start-ran

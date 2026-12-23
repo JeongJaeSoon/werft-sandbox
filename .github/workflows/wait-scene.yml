@@ -1,0 +1,11 @@
+name: wait-scene
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sleep 45 && grep -qx pass scene/check.txt

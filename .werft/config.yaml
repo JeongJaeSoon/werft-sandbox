@@ -2,4 +2,4 @@ version: 1
 env:
   WERFT_CHECK_VALUE: fake-value-shell-1223
 setup:
-  - test "$WERFT_CHECK_VALUE" = 'fake-value-shell-1223'
+  - test "$WERFT_CHECK_VALUE" = 'fake-value-other'

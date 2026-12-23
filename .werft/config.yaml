@@ -9,3 +9,4 @@ setup:
   - echo setup-beta > /tmp/werft-setup-ran
 start:
   - echo started > /tmp/werft-start-ran
+docker: ture

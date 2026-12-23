@@ -1,0 +1,6 @@
+version: 1
+docker: ture
+env:
+  WERFT_CHECK: fake-value-broken
+setup:
+  - echo broken-file-command

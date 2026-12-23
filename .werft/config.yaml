@@ -1,5 +1,5 @@
 version: 1
 setup:
-  - "false"
+  - echo setup-ran > /tmp/werft-setup-ran
 start:
-  - echo start-ran > /tmp/werft-start-ran; sleep 1800
+  - echo start-ran > /tmp/werft-start-ran

@@ -1,6 +1,11 @@
 version: 1
-docker: ture
+tools:
+  node: "24"
 env:
-  WERFT_CHECK: fake-value-broken
+  NODE_ENV: test
+  WERFT_CHECK: fake-value-alpha
 setup:
-  - echo broken-file-command
+  - npm ci
+  - echo setup-alpha > /tmp/werft-setup-ran
+start:
+  - echo started > /tmp/werft-start-ran

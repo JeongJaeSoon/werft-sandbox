@@ -1,6 +1,5 @@
 version: 1
+env:
+  WERFT_CHECK_VALUE: fake-value-shell-1223
 setup:
-  - "true"
-  - echo setup-gamma > /tmp/werft-setup-ran
-start:
-  - echo started > /tmp/werft-start-ran
+  - test "$WERFT_CHECK_VALUE" = 'fake-value-shell-1223'

@@ -1,12 +1,3 @@
 version: 1
-tools:
-  node: "24"
-env:
-  NODE_ENV: test
-  WERFT_CHECK: fake-value-beta
 setup:
-  - npm ci
-  - echo setup-beta > /tmp/werft-setup-ran
-start:
-  - echo started > /tmp/werft-start-ran
-docker: true
+  - "false"

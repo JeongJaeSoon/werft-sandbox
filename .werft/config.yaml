@@ -1,9 +1,5 @@
 version: 1
-env:
-  WERFT_CHECK_VALUE: fake-value-shell-1223
-  UID: "12345"
 setup:
-  - "true"
-  - echo setup-gamma > /tmp/werft-setup-ran
+  - echo setup-ran > /tmp/werft-setup-ran
 start:
-  - echo started > /tmp/werft-start-ran
+  - echo start-ran > /tmp/werft-start-ran; sleep 1800

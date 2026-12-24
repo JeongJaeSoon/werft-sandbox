@@ -1,3 +1,6 @@
 version: 1
+setup:
+  - "true"
+  - echo setup-gamma > /tmp/werft-setup-ran
 start:
-  - while true; do date > /tmp/vl-start-beat; sleep 5; done
+  - echo started > /tmp/werft-start-ran

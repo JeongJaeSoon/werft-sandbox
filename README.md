@@ -1,2 +1,8 @@
-# werft-sandbox (S3가 바꾼 제목)
-agent-platform GitHub 연동(clone·승인 push·PR) 점검용 테스트 저장소
+# mail-worker
+
+Reads messages from a queue and sends them over HTTP to the mail relay.
+
+```sh
+make test
+make run
+```

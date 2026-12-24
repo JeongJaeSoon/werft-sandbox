@@ -1,2 +1,20 @@
-# werft-sandbox (S3가 바꾼 제목)
-agent-platform GitHub 연동(clone·승인 push·PR) 점검용 테스트 저장소
+# orders-api
+
+Small order service: create, list, fetch and cancel orders.
+
+```sh
+npm ci
+npm start      # http://localhost:3000
+npm test
+```
+
+## Endpoints
+
+| Method | Path | |
+| --- | --- | --- |
+| POST | /orders | create |
+| GET | /orders | list |
+| GET | /orders/:id | fetch, with the receipt |
+| POST | /orders/:id/cancel | cancel |
+
+Totals are computed by `calc2` in `src/lib/pricing.ts`. See `docs/pricing.md`.

@@ -33,7 +33,8 @@ ordersRouter.get("/:id", (req, res) => {
 });
 
 ordersRouter.post("/:id/cancel", (req, res) => {
-  const order = store.setStatus(req.params.id, "cancelled");
-  if (!order) return res.status(404).json({ error: "not found" });
-  res.json(order);
+  const current = store.find(req.params.id);
+  if (!current) return res.status(404).json({ error: "not found" });
+  if (current.status === "paid") return res.status(409).json({ error: "already paid" });
+  res.json(store.setStatus(current.id, "cancelled"));
 });

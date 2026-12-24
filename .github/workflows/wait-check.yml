@@ -1,0 +1,14 @@
+name: wait-check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  wait-check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 90
+      - run: echo ok

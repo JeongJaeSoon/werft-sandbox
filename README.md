@@ -17,4 +17,4 @@ npm test
 | GET | /orders/:id | fetch, with the receipt |
 | POST | /orders/:id/cancel | cancel |
 
-Totals are computed by `calc2` in `src/lib/pricing.ts`. See `docs/pricing.md`.
+Totals are computed by `calculateOrderTotal` in `src/lib/pricing.ts`. See `docs/pricing.md`.

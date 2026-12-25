@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { calc2 } from "../src/lib/pricing.js";
+import { calculateOrderTotal } from "../src/lib/pricing.js";
 
-describe("calc2", () => {
+describe("calculateOrderTotal", () => {
   it("sums lines", () => {
-    expect(calc2([{ sku: "a", quantity: 2, unitPrice: 1000 }], 0)).toBe(2000);
+    expect(calculateOrderTotal([{ sku: "a", quantity: 2, unitPrice: 1000 }], 0)).toBe(2000);
   });
   it("applies a discount", () => {
-    expect(calc2([{ sku: "a", quantity: 1, unitPrice: 10000 }], 10)).toBe(9000);
+    expect(calculateOrderTotal([{ sku: "a", quantity: 1, unitPrice: 10000 }], 10)).toBe(9000);
   });
 });
 
@@ -23,10 +23,10 @@ describe("receipt consistency with discount", () => {
       expect(r.total).toBe(r.charged);
     }
   });
-  it("calcLines always sums to calc2", async () => {
+  it("calcLines always sums to calculateOrderTotal", async () => {
     const { calcLines } = await import("../src/lib/pricing.js");
     for (let d = 0; d <= 100; d++) {
-      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
+      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calculateOrderTotal(items, d));
     }
   });
 });
@@ -42,8 +42,8 @@ describe("negative amounts (refund lines)", () => {
       { sku: "c", quantity: 1, unitPrice: 500 },
     ];
     for (let d = 0; d <= 100; d++) {
-      expect(calc2(items, d)).toBe(roundKrw(((-1510) * (100 - d)) / 100));
-      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
+      expect(calculateOrderTotal(items, d)).toBe(roundKrw(((-1510) * (100 - d)) / 100));
+      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calculateOrderTotal(items, d));
     }
   });
 });

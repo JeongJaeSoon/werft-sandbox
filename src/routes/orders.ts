@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { calc2 } from "../lib/pricing.js";
+import { calculateOrderTotal } from "../lib/pricing.js";
 import { buildReceipt } from "../lib/receipt.js";
 import * as store from "../store/orders.js";
 
@@ -19,7 +19,7 @@ ordersRouter.post("/", (req, res) => {
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
   const { customerId, items, discountPercent } = parsed.data;
   const order = store.insert(customerId, items, discountPercent);
-  res.status(201).json({ ...order, total: calc2(order.items, order.discountPercent) });
+  res.status(201).json({ ...order, total: calculateOrderTotal(order.items, order.discountPercent) });
 });
 
 const listSchema = z
@@ -41,7 +41,7 @@ ordersRouter.get("/", (req, res) => {
   const { items, total } = store.list(parsed.data);
   const { page, pageSize } = parsed.data;
   res.json({
-    data: items.map((order) => ({ ...order, total: calc2(order.items, order.discountPercent) })),
+    data: items.map((order) => ({ ...order, total: calculateOrderTotal(order.items, order.discountPercent) })),
     page,
     pageSize,
     total,

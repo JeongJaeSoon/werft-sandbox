@@ -10,19 +10,19 @@ function exactAmount(amount: number, discountPercent: number): number {
   return (amount * (100 - discountPercent)) / 100;
 }
 
-export function calc2(items: Item[], discountPercent: number): number {
+export function calculateOrderTotal(items: Item[], discountPercent: number): number {
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   return roundKrw(exactAmount(subtotal, discountPercent));
 }
 
 /**
- * 줄별 금액. 합이 항상 calc2 결과(실제 청구액)와 같도록, 내림한 값에서 남거나
+ * 줄별 금액. 합이 항상 calculateOrderTotal 결과(실제 청구액)와 같도록, 내림한 값에서 남거나
  * 모자란 원을 소수부 기준으로 1원씩 배분한다. 반올림은 roundKrw 하나만 쓴다.
  */
 export function calcLines(items: Item[], discountPercent: number): number[] {
   const exact = items.map((item) => exactAmount(item.unitPrice * item.quantity, discountPercent));
   const amounts = exact.map((v) => Math.floor(v));
-  let remainder = calc2(items, discountPercent) - amounts.reduce((a, b) => a + b, 0);
+  let remainder = calculateOrderTotal(items, discountPercent) - amounts.reduce((a, b) => a + b, 0);
   if (exact.length === 0) return amounts;
   const byFrac = exact
     .map((v, i) => ({ i, frac: v - Math.floor(v) }))

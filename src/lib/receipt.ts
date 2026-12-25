@@ -1,4 +1,4 @@
-import { calc2, calcLines } from "./pricing.js";
+import { calculateOrderTotal, calcLines } from "./pricing.js";
 import type { Order } from "./types.js";
 
 export interface Receipt {
@@ -13,6 +13,6 @@ export function buildReceipt(order: Order): Receipt {
   return {
     lines,
     total: lines.reduce((sum, line) => sum + line.amount, 0),
-    charged: calc2(order.items, order.discountPercent),
+    charged: calculateOrderTotal(order.items, order.discountPercent),
   };
 }

@@ -7,6 +7,7 @@ import * as store from "../store/orders.js";
 const createSchema = z.object({
   customerId: z.string().min(1),
   discountPercent: z.number().min(0).max(100).default(0),
+  deliveryNote: z.string().trim().max(500).nullish(),
   items: z
     .array(z.object({ sku: z.string().min(1), quantity: z.number().int().positive(), unitPrice: z.number().int() }))
     .nonempty(),
@@ -17,8 +18,8 @@ export const ordersRouter = Router();
 ordersRouter.post("/", (req, res) => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
-  const { customerId, items, discountPercent } = parsed.data;
-  const order = store.insert(customerId, items, discountPercent);
+  const { customerId, items, discountPercent, deliveryNote } = parsed.data;
+  const order = store.insert(customerId, items, discountPercent, deliveryNote ?? null);
   res.status(201).json({ ...order, total: calculateOrderTotal(order.items, order.discountPercent) });
 });
 

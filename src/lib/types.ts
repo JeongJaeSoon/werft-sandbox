@@ -12,5 +12,6 @@ export interface Order {
   items: Item[];
   discountPercent: number;
   status: OrderStatus;
+  deliveryNote: string | null;
   createdAt: string;
 }

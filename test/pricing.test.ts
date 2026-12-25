@@ -30,3 +30,20 @@ describe("receipt consistency with discount", () => {
     }
   });
 });
+
+describe("negative amounts (refund lines)", () => {
+  it("rounds symmetrically and keeps line sum equal to the charge", async () => {
+    const { roundKrw, calcLines } = await import("../src/lib/pricing.js");
+    expect(roundKrw(-2.5)).toBe(-3);
+    expect(roundKrw(2.5)).toBe(3);
+    const items = [
+      { sku: "a", quantity: 1, unitPrice: -1005 },
+      { sku: "b", quantity: 1, unitPrice: -1005 },
+      { sku: "c", quantity: 1, unitPrice: 500 },
+    ];
+    for (let d = 0; d <= 100; d++) {
+      expect(calc2(items, d)).toBe(roundKrw(((-1510) * (100 - d)) / 100));
+      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
+    }
+  });
+});

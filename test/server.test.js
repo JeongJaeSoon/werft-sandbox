@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { createApp } from '../src/server.js';
+import { createStore } from '../src/store.js';
 
-const app = createApp();
+const app = createApp({ store: createStore({ now: () => Date.parse('2027-03-01T00:00:00+09:00') }) });
 let base;
 
 before(async () => {
@@ -39,4 +40,12 @@ test('answers bad requests with an error', async () => {
   assert.equal((await post('null')).status, 400);
   assert.equal((await post('x'.repeat(20_000))).status, 413);
   assert.equal((await fetch(`${base}/nothing`)).status, 404);
+});
+
+test('rejects invalid bookings with 400', async () => {
+  const base = { room: 'A', title: 'Reading group', start: '2027-03-24T14:00:00+09:00', end: '2027-03-24T15:00:00+09:00' };
+  assert.equal((await post(JSON.stringify({ ...base, title: '   ' }))).status, 400);
+  assert.equal((await post(JSON.stringify({ ...base, title: 'x'.repeat(101) }))).status, 400);
+  assert.equal((await post(JSON.stringify({ ...base, end: '2027-03-24T19:01:00+09:00' }))).status, 400);
+  assert.equal((await post(JSON.stringify({ ...base, start: '2027-05-24T14:00:00+09:00', end: '2027-05-24T15:00:00+09:00' }))).status, 400);
 });

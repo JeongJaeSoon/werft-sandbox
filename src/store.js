@@ -19,14 +19,23 @@ function parseTime(value, field) {
   return time;
 }
 
-function parseText(value, field) {
+export const MAX_TITLE_LENGTH = 100;
+export const MAX_DURATION_MS = 4 * 3_600_000;
+export const MAX_ADVANCE_MS = 28 * 24 * 3_600_000;
+
+function parseText(value, field, maxLength = Infinity) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new BookingError(400, `${field} is required`);
   }
-  return value.trim();
+  const text = value.trim();
+  if (text.length > maxLength) {
+    throw new BookingError(400, `${field} must be at most ${maxLength} characters`);
+  }
+  return text;
 }
 
-export function createStore() {
+// `now` is injectable so the booking window can be tested deterministically.
+export function createStore({ now = Date.now } = {}) {
   const bookings = new Map();
 
   return {
@@ -34,14 +43,23 @@ export function createStore() {
       const booking = {
         id: randomUUID(),
         room: parseText(input?.room, 'room'),
-        title: parseText(input?.title, 'title'),
+        title: parseText(input?.title, 'title', MAX_TITLE_LENGTH),
         start: parseTime(input?.start, 'start'),
         end: parseTime(input?.end, 'end'),
         status: 'confirmed',
-        createdAt: Date.now(),
+        createdAt: now(),
       };
       if (booking.end <= booking.start) {
         throw new BookingError(400, 'end must be after start');
+      }
+      if (booking.end - booking.start > MAX_DURATION_MS) {
+        throw new BookingError(400, 'a booking may last at most 4 hours');
+      }
+      if (booking.start < booking.createdAt) {
+        throw new BookingError(400, 'start must not be in the past');
+      }
+      if (booking.end > booking.createdAt + MAX_ADVANCE_MS) {
+        throw new BookingError(400, 'bookings are only allowed up to 4 weeks ahead');
       }
       for (const other of bookings.values()) {
         if (other.status === 'confirmed' && other.room === booking.room && overlaps(booking, other)) {

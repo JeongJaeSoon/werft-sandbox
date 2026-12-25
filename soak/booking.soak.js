@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from '../src/server.js';
+import { createStore } from '../src/store.js';
 
 const SOAK_MS = 120_000;
 const ROOMS = ['A', 'B', 'C'];
@@ -21,7 +22,7 @@ const slot = (room, index, offset = 0) => ({
 });
 
 async function round(stats) {
-  const app = createApp();
+  const app = createApp({ store: createStore({ now: () => FIRST }) });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const base = `http://127.0.0.1:${app.address().port}`;

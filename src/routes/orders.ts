@@ -4,10 +4,12 @@ import { calculateOrderTotal } from "../lib/pricing.js";
 import { buildReceipt } from "../lib/receipt.js";
 import * as store from "../store/orders.js";
 
+const DELIVERY_NOTE_MAX_LENGTH = 200;
+
 const createSchema = z.object({
   customerId: z.string().min(1),
   discountPercent: z.number().min(0).max(100).default(0),
-  deliveryNote: z.string().trim().max(500).nullish(),
+  deliveryNote: z.string().trim().max(DELIVERY_NOTE_MAX_LENGTH).nullish(),
   items: z
     .array(z.object({ sku: z.string().min(1), quantity: z.number().int().positive(), unitPrice: z.number().int() }))
     .nonempty(),
@@ -57,7 +59,7 @@ ordersRouter.get("/:id", (req, res) => {
 });
 
 const deliveryNoteSchema = z.object({
-  deliveryNote: z.string().trim().max(500).nullable(),
+  deliveryNote: z.string().trim().max(DELIVERY_NOTE_MAX_LENGTH).nullable(),
 });
 
 ordersRouter.patch("/:id/delivery-note", (req, res) => {

@@ -60,6 +60,11 @@ describe("PATCH /orders/:id/delivery-note", () => {
   it("returns 400 for missing or too long notes", async () => {
     const o = store.insert("c1", item, 0);
     expect((await patch(o.id, {})).status).toBe(400);
-    expect((await patch(o.id, { deliveryNote: "a".repeat(501) })).status).toBe(400);
+    expect((await patch(o.id, { deliveryNote: "a".repeat(201) })).status).toBe(400);
+  });
+
+  it("accepts a note of exactly 200 characters", async () => {
+    const o = store.insert("c1", item, 0);
+    expect((await patch(o.id, { deliveryNote: "a".repeat(200) })).status).toBe(200);
   });
 });

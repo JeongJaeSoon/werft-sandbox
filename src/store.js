@@ -64,8 +64,12 @@ export function createStore() {
       return booking && { ...booking };
     },
 
-    list() {
-      return [...bookings.values()].map((booking) => ({ ...booking }));
+    // Bookings that have not ended come first; each group is ordered by start time.
+    list({ now = Date.now() } = {}) {
+      const ended = (booking) => Number(booking.end <= now);
+      return [...bookings.values()]
+        .sort((a, b) => ended(a) - ended(b) || a.start - b.start)
+        .map((booking) => ({ ...booking }));
     },
   };
 }

@@ -58,6 +58,12 @@ export function setStatus(id: string, status: Order["status"]): Order | undefine
   return order;
 }
 
+export function setDeliveryNote(id: string, deliveryNote: string | null): Order | undefined {
+  const order = orders.get(id);
+  if (order) order.deliveryNote = deliveryNote;
+  return order;
+}
+
 export function clear(): void {
   orders.clear();
 }

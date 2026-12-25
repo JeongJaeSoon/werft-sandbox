@@ -56,6 +56,20 @@ ordersRouter.get("/:id", (req, res) => {
   res.json({ ...order, receipt: buildReceipt(order) });
 });
 
+const deliveryNoteSchema = z.object({
+  deliveryNote: z.string().trim().max(500).nullable(),
+});
+
+ordersRouter.patch("/:id/delivery-note", (req, res) => {
+  const parsed = deliveryNoteSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
+  const current = store.find(req.params.id);
+  if (!current) return res.status(404).json({ error: "not found" });
+  if (current.status === "cancelled") return res.status(409).json({ error: "order cancelled" });
+  const note = parsed.data.deliveryNote === "" ? null : parsed.data.deliveryNote;
+  res.json(store.setDeliveryNote(current.id, note));
+});
+
 ordersRouter.post("/:id/cancel", (req, res) => {
   const current = store.find(req.params.id);
   if (!current) return res.status(404).json({ error: "not found" });

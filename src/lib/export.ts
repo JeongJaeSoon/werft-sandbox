@@ -1,4 +1,4 @@
-import { calc2 } from "./pricing.js";
+import { calculateOrderTotal } from "./pricing.js";
 import type { Order } from "./types.js";
 
 function escapeCsv(value: string | number): string {
@@ -8,7 +8,7 @@ function escapeCsv(value: string | number): string {
 
 export function toCsv(orders: Order[]): string {
   const rows = orders.map((order) =>
-    [order.id, order.customerId, order.status, calc2(order.items, order.discountPercent)]
+    [order.id, order.customerId, order.status, calculateOrderTotal(order.items, order.discountPercent)]
       .map(escapeCsv)
       .join(","),
   );

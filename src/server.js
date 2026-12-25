@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { bookingsToCsv } from './csv.js';
 import { confirmationMail } from './mail.js';
 import { BookingError, createStore } from './store.js';
 
@@ -35,6 +36,9 @@ export function createApp({
 } = {}) {
   async function route(request) {
     const { pathname } = new URL(request.url, 'http://localhost');
+    if (pathname === '/bookings.csv' && request.method === 'GET') {
+      return [200, bookingsToCsv(store.list()), 'text/csv; charset=utf-8'];
+    }
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list().map(toJson)];
       if (request.method === 'POST') {
@@ -51,14 +55,16 @@ export function createApp({
   return createServer(async (request, response) => {
     let status;
     let body;
+    let contentType = 'application/json';
     try {
-      [status, body] = await route(request);
+      [status, body, contentType = 'application/json'] = await route(request);
     } catch (error) {
       if (!(error instanceof BookingError)) console.error(error);
       status = error instanceof BookingError ? error.status : 500;
+      contentType = 'application/json';
       body = { error: status === 500 ? 'internal error' : error.message };
     }
-    response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(JSON.stringify(body));
+    response.writeHead(status, { 'content-type': contentType });
+    response.end(typeof body === 'string' ? body : JSON.stringify(body));
   });
 }

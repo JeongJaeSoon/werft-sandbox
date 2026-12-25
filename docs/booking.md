@@ -18,6 +18,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists bookings. |
+| `GET` | `/bookings.csv` | Downloads the bookings as CSV. Cancelled bookings are left out (`INCLUDE_CANCELLED` in `src/csv.js`). |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
 
 ```sh

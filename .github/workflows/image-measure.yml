@@ -4,14 +4,16 @@ on:
     branches: [image-measure]
 permissions:
   contents: read
+env:
+  SOURCE_BRANCH: JeongJaeSoon/task-272eea371605-impl
 jobs:
-  measure:
+  image:
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     services:
       registry:
         image: registry:2
@@ -20,20 +22,46 @@ jobs:
       REMOTE: ghcr.io/jeongjaesoon/werft-worker:v0.6.19
       BEFORE: localhost:5000/worker:before
       AFTER: localhost:5000/worker:after
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker version --format '{{.Server.Version}}' && docker info --format '{{.Driver}} {{.NCPU}} {{.MemTotal}}'
-      - run: docker build -t "$AFTER" measure
-      - run: |
+      - name: The branch under test
+        run: |
+          git clone -q --depth 1 --branch "$SOURCE_BRANCH" https://github.com/JeongJaeSoon/werft.git werft
+          git -C werft log -1 --format=%H | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the worker image
+        working-directory: werft
+        run: docker build -q -t "$AFTER" -f apps/worker/Dockerfile --target release --build-arg WERFT_VERSION=measure .
+      - name: Smoke, with the tools
+        working-directory: werft
+        run: .github/scripts/image-smoke.sh worker "$AFTER"
+      - name: Licenses
+        if: always()
+        working-directory: werft
+        run: .github/scripts/image-licenses.sh worker "$AFTER" >/tmp/licenses.log 2>&1 || { tail -40 /tmp/licenses.log; exit 1; }
+      - name: Vulnerability scan
+        if: always()
+        working-directory: werft
+        run: |
+          .github/scripts/image-scan.sh "worker-$(uname -m)" "$AFTER" /tmp/scan | tail -60
+          cat /tmp/scan/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          cat .github/vulnerability-exceptions.json
+          grep -qx clean /tmp/scan/*.txt
+      - name: Into a registry
+        if: always()
+        run: |
           docker pull -q "$REMOTE" && docker tag "$REMOTE" "$BEFORE"
           docker push -q "$BEFORE" && docker push -q "$AFTER"
           docker rmi -f "$REMOTE" "$BEFORE" "$AFTER" >/dev/null
           docker builder prune -af >/dev/null
       - name: Sizes
+        if: always()
         run: |
           for ref in "$BEFORE" "$AFTER"; do
             packed="$(docker manifest inspect --insecure "$ref" | jq '[.layers[].size] | add')"
             unpacked="$(docker run --rm --user 0 --entrypoint du "$ref" -sxb / 2>/dev/null | cut -f1 || true)"
             echo "$ref packed=$packed unpacked=$unpacked" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-      - run: node measure/measure.mjs "$BEFORE" "$AFTER" "$REMOTE"
+      - name: Times
+        if: always()
+        run: node measure/measure.mjs "$BEFORE" "$AFTER" "$REMOTE"

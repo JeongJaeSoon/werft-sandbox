@@ -22,8 +22,31 @@ ordersRouter.post("/", (req, res) => {
   res.status(201).json({ ...order, total: calc2(order.items, order.discountPercent) });
 });
 
-ordersRouter.get("/", (_req, res) => {
-  res.json(store.all().map((order) => ({ ...order, total: calc2(order.items, order.discountPercent) })));
+const listSchema = z
+  .object({
+    status: z.enum(["open", "paid", "cancelled"]).optional(),
+    from: z.string().datetime({ offset: true }).optional(),
+    to: z.string().datetime({ offset: true }).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .refine((q) => !q.from || !q.to || Date.parse(q.from) <= Date.parse(q.to), {
+    message: "from must not be after to",
+    path: ["from"],
+  });
+
+ordersRouter.get("/", (req, res) => {
+  const parsed = listSchema.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
+  const { items, total } = store.list(parsed.data);
+  const { page, pageSize } = parsed.data;
+  res.json({
+    data: items.map((order) => ({ ...order, total: calc2(order.items, order.discountPercent) })),
+    page,
+    pageSize,
+    total,
+    totalPages: Math.ceil(total / pageSize),
+  });
 });
 
 ordersRouter.get("/:id", (req, res) => {

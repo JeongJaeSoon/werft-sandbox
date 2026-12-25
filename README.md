@@ -23,7 +23,7 @@ npm test
 | Method | Path | |
 | --- | --- | --- |
 | POST | /orders | create |
-| GET | /orders | list |
+| GET | /orders | list (filters: `status`, `customerId`, `from`, `to`; paging: `page`, `pageSize`) |
 | GET | /orders/:id | fetch, with the receipt |
 | POST | /orders/:id/cancel | cancel |
 

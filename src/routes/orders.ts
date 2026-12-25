@@ -26,6 +26,7 @@ ordersRouter.post("/", (req, res) => {
 const listSchema = z
   .object({
     status: z.enum(["open", "paid", "cancelled"]).optional(),
+    customerId: z.string().min(1).optional(),
     from: z.string().datetime({ offset: true }).optional(),
     to: z.string().datetime({ offset: true }).optional(),
     page: z.coerce.number().int().min(1).default(1),

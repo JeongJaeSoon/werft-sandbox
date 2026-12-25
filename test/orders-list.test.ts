@@ -31,6 +31,15 @@ describe("GET /orders filtering and pagination", () => {
     expect(body.data[0].id).toBe(a.id);
   });
 
+  it("filters by customerId", async () => {
+    const a = store.insert("c1", item, 0);
+    store.insert("c2", item, 0);
+    const { body } = await get("?customerId=c1");
+    expect(body.total).toBe(1);
+    expect(body.data[0].id).toBe(a.id);
+    expect((await get("?customerId=")).status).toBe(400);
+  });
+
   it("filters by date range", async () => {
     const o = store.insert("c1", item, 0);
     o.createdAt = "2026-01-10T00:00:00.000Z";

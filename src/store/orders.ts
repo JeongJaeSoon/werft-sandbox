@@ -27,6 +27,7 @@ export function all(): Order[] {
 
 export interface ListFilter {
   status?: Order["status"];
+  customerId?: string;
   from?: string;
   to?: string;
   page: number;
@@ -43,6 +44,7 @@ export function list(filter: ListFilter): ListResult {
   const to = filter.to ? Date.parse(filter.to) : undefined;
   const matched = all()
     .filter((o) => !filter.status || o.status === filter.status)
+    .filter((o) => !filter.customerId || o.customerId === filter.customerId)
     .filter((o) => {
       const t = Date.parse(o.createdAt);
       return (from === undefined || t >= from) && (to === undefined || t <= to);

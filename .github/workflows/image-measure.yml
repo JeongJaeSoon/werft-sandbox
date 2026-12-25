@@ -27,6 +27,8 @@ jobs:
       - run: |
           docker pull -q "$REMOTE" && docker tag "$REMOTE" "$BEFORE"
           docker push -q "$BEFORE" && docker push -q "$AFTER"
+          docker rmi -f "$REMOTE" "$BEFORE" "$AFTER" >/dev/null
+          docker builder prune -af >/dev/null
       - name: Sizes
         run: |
           for ref in "$BEFORE" "$AFTER"; do

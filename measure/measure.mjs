@@ -6,7 +6,7 @@ import { appendFileSync } from "node:fs";
 
 const [before, after, remote] = process.argv.slice(2);
 const images = { before, after };
-const PULLS = 5;
+const PULLS = 7;
 const WARM = 15;
 const COLD = 8;
 const PORT = 3999;
@@ -18,6 +18,16 @@ const quiet = (...args) => {
     execFileSync("docker", args, { stdio: "ignore" });
   } catch {}
 };
+// A pull that finds layers left over is not a pull of a node without the image.
+function pull(ref) {
+  const at = process.hrtime.bigint();
+  const log = docker("pull", ref);
+  const ms = since(at);
+  const kept = log.match(/Already exists/g)?.length ?? 0;
+  const fetched = log.match(/Pull complete/g)?.length ?? 0;
+  if (kept > 2 || fetched < 20) throw new Error(`${ref}: ${fetched} layers fetched, ${kept} left over`);
+  return ms;
+}
 const since = (start) => Number(process.hrtime.bigint() - start) / 1e6;
 
 let arrived;
@@ -86,17 +96,13 @@ const add = (what, which, ms) => ((rows[what] ??= {})[which] ??= []).push(ms);
 for (let i = 0; i < PULLS; i++) {
   for (const which of i % 2 ? ["after", "before"] : ["before", "after"]) {
     quiet("rmi", "-f", before, after, remote);
-    const at = process.hrtime.bigint();
-    docker("pull", "-q", images[which]);
-    add("not on the node: pull (local registry)", which, since(at));
+    add("not on the node: pull (local registry)", which, pull(images[which]));
     add("not on the node: first start after the pull", which, await start(images[which]));
   }
 }
 for (let i = 0; i < 3; i++) {
   quiet("rmi", "-f", before, after, remote);
-  const at = process.hrtime.bigint();
-  docker("pull", "-q", remote);
-  add("pull from ghcr.io (over the network)", "before", since(at));
+  add("pull from ghcr.io (over the network)", "before", pull(remote));
 }
 docker("pull", "-q", before);
 docker("pull", "-q", after);

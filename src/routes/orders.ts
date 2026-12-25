@@ -7,7 +7,13 @@ import * as store from "../store/orders.js";
 const createSchema = z.object({
   customerId: z.string().min(1),
   discountPercent: z.number().min(0).max(100).default(0),
-  deliveryNote: z.string().trim().max(500).nullish(),
+  // 줄바꿈 검사는 trim 이전의 원본 값에 적용한다(끝의 개행이 trim으로 사라져 통과하는 것을 방지).
+  deliveryNote: z
+    .string()
+    .regex(/^[^\r\n\u2028\u2029]*$/, "deliveryNote must not contain line breaks")
+    .trim()
+    .max(500)
+    .nullish(),
   items: z
     .array(z.object({ sku: z.string().min(1), quantity: z.number().int().positive(), unitPrice: z.number().int() }))
     .nonempty(),

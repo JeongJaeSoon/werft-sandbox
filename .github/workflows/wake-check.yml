@@ -1,0 +1,8 @@
+name: wake-check
+on: pull_request
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 200 && exit 1

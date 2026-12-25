@@ -10,7 +10,7 @@ export function insert(customerId: string, items: Item[], discountPercent: numbe
     items,
     discountPercent,
     status: "open",
-    deliveryNote,
+    deliveryNote: deliveryNote === null ? null : deliveryNote.trim(),
     createdAt: new Date().toISOString(),
   };
   orders.set(order.id, order);

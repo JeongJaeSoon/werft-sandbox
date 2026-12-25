@@ -16,4 +16,8 @@ describe("delivery note", () => {
     expect(store.insert("c1", item, 0).deliveryNote).toBeNull();
     expect(store.insert("c1", item, 0, "문 앞에 두세요").deliveryNote).toBe("문 앞에 두세요");
   });
+  it("trims leading and trailing whitespace", () => {
+    const item = [{ sku: "a", quantity: 1, unitPrice: 500 }];
+    expect(store.insert("c1", item, 0, "  문 앞에 두세요 \n").deliveryNote).toBe("문 앞에 두세요");
+  });
 });

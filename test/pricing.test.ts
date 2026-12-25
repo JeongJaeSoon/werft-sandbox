@@ -9,3 +9,24 @@ describe("calc2", () => {
     expect(calc2([{ sku: "a", quantity: 1, unitPrice: 10000 }], 10)).toBe(9000);
   });
 });
+
+describe("receipt consistency with discount", () => {
+  const items = [
+    { sku: "a", quantity: 1, unitPrice: 1005 },
+    { sku: "b", quantity: 1, unitPrice: 1005 },
+    { sku: "c", quantity: 1, unitPrice: 1005 },
+  ];
+  it("line amounts sum to the charged amount", async () => {
+    const { buildReceipt } = await import("../src/lib/receipt.js");
+    for (const d of [3, 5, 7, 10, 15, 33]) {
+      const r = buildReceipt({ id: "1", customerId: "c", items, discountPercent: d } as any);
+      expect(r.total).toBe(r.charged);
+    }
+  });
+  it("calcLines always sums to calc2", async () => {
+    const { calcLines } = await import("../src/lib/pricing.js");
+    for (let d = 0; d <= 100; d++) {
+      expect(calcLines(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
+    }
+  });
+});

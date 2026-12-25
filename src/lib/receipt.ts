@@ -1,4 +1,4 @@
-import { calc2 } from "./pricing.js";
+import { calc2, calcLines } from "./pricing.js";
 import type { Order } from "./types.js";
 
 export interface Receipt {
@@ -8,10 +8,8 @@ export interface Receipt {
 }
 
 export function buildReceipt(order: Order): Receipt {
-  const lines = order.items.map((item) => ({
-    sku: item.sku,
-    amount: Math.floor(item.unitPrice * item.quantity * (1 - order.discountPercent / 100)),
-  }));
+  const amounts = calcLines(order.items, order.discountPercent);
+  const lines = order.items.map((item, i) => ({ sku: item.sku, amount: amounts[i] }));
   return {
     lines,
     total: lines.reduce((sum, line) => sum + line.amount, 0),

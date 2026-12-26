@@ -40,6 +40,13 @@ test('allows the same time in another room', () => {
   assert.equal(store.create(slot('14:00', '15:00', { room: 'B' })).status, 'confirmed');
 });
 
+test('treats room names that differ only in case as the same room', () => {
+  const store = createStore();
+  store.create(slot('14:00', '15:00'));
+  assert.throws(() => store.create(slot('14:30', '15:30', { room: 'a' })), { status: 409 });
+  assert.throws(() => store.create(slot('14:30', '15:30', { room: ' a ' })), { status: 409 });
+});
+
 test('frees the time slot after cancelling', () => {
   const store = createStore();
   const first = store.create(slot('14:00', '15:00'));

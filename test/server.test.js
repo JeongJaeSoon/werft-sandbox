@@ -40,3 +40,8 @@ test('answers bad requests with an error', async () => {
   assert.equal((await post('x'.repeat(20_000))).status, 413);
   assert.equal((await fetch(`${base}/nothing`)).status, 404);
 });
+
+test('answers GET of an unknown booking with 404', async () => {
+  const res = await fetch(`${base}/bookings/does-not-exist`);
+  assert.equal(res.status, 404);
+});

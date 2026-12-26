@@ -17,7 +17,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | Method | Path | Result |
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
-| `GET` | `/bookings` | Lists bookings. |
+| `GET` | `/bookings` | Lists bookings: upcoming ones first, each group by start time. |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
 
 ```sh

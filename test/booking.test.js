@@ -34,6 +34,18 @@ test('allows back-to-back bookings', () => {
   assert.equal(store.list().length, 3);
 });
 
+test('lists upcoming bookings first, ordered by start time', () => {
+  const store = createStore();
+  for (const [from, to] of [['16:00', '17:00'], ['09:00', '10:00'], ['14:00', '15:00'], ['11:00', '12:00']]) {
+    store.create(slot(from, to));
+  }
+  const listed = store.list({ now: Date.parse('2027-03-10T12:30:00+09:00') });
+  assert.deepEqual(
+    listed.map((booking) => booking.start),
+    ['14:00', '16:00', '09:00', '11:00'].map((from) => Date.parse(`2027-03-10T${from}:00+09:00`)),
+  );
+});
+
 test('allows the same time in another room', () => {
   const store = createStore();
   store.create(slot('14:00', '15:00'));

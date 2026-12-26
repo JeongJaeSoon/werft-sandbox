@@ -40,3 +40,17 @@ test('answers bad requests with an error', async () => {
   assert.equal((await post('x'.repeat(20_000))).status, 413);
   assert.equal((await fetch(`${base}/nothing`)).status, 404);
 });
+
+test('gets one booking by id', async () => {
+  const created = await post(JSON.stringify({
+    room: 'B',
+    title: 'Study',
+    start: '2027-04-01T14:00:00+09:00',
+    end: '2027-04-01T15:00:00+09:00',
+  }));
+  const { booking } = await created.json();
+  const found = await fetch(`${base}/bookings/${booking.id}`);
+  assert.equal(found.status, 200);
+  assert.deepEqual(await found.json(), booking);
+  assert.equal((await fetch(`${base}/bookings/missing`)).status, 404);
+});

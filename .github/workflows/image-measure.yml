@@ -45,8 +45,39 @@ jobs:
         run: |
           .github/scripts/image-scan.sh "worker-$(uname -m)" "$AFTER" /tmp/scan | tail -60
           cat /tmp/scan/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
-          cat .github/vulnerability-exceptions.json
+          jq length .github/vulnerability-exceptions.json
+          jq -r '.[] | select(.excepted) | .paths[]' /tmp/scan/*.json | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
           grep -qx clean /tmp/scan/*.txt
+      - name: npm is the one Node.js released
+        if: always()
+        run: |
+          version="$(docker run --rm --entrypoint node "$AFTER" --version)"
+          arch="$([ "$(uname -m)" = x86_64 ] && echo x64 || echo arm64)"
+          name="node-$version-linux-$arch"
+          mkdir -p /tmp/npm/released /tmp/npm/image && cd /tmp/npm
+          curl -fsSLO "https://nodejs.org/dist/$version/$name.tar.gz"
+          curl -fsSL "https://nodejs.org/dist/$version/SHASUMS256.txt" | grep " $name.tar.gz\$" | sha256sum -c -
+          tar -xzf "$name.tar.gz" --strip-components=4 -C released "$name/lib/node_modules/npm"
+          id="$(docker create "$AFTER")"
+          docker cp -q "$id:/usr/local/lib/node_modules/npm/." image
+          docker rm "$id" >/dev/null
+          diff -r released image
+          echo "npm: $(find image -type f | wc -l) files, the same as released" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The same tar elsewhere, and after the last day
+        if: always()
+        working-directory: werft
+        run: |
+          printf 'FROM %s\nUSER root\nRUN mkdir -p /app/node_modules && cp -r /usr/local/lib/node_modules/npm/node_modules/tar /app/node_modules/tar\n' "$AFTER" \
+            | docker build -q -t planted -
+          .github/scripts/image-scan.sh planted planted /tmp/planted >/dev/null
+          mkdir /tmp/later && printf '#!/bin/sh\necho 2027-02-01\n' >/tmp/later/date && chmod +x /tmp/later/date
+          PATH="/tmp/later:$PATH" .github/scripts/image-scan.sh later "$AFTER" /tmp/later-scan >/dev/null
+          echo "planted in /app: $(cat /tmp/planted/planted.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | select(.fix and (.excepted | not)) | .paths[]' /tmp/planted/planted.json | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "on 2027-02-01: $(cat /tmp/later-scan/later.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qx 'found 22' /tmp/planted/planted.txt
+          grep -qx 'found 22' /tmp/later-scan/later.txt
+          docker rmi planted >/dev/null
       - name: Into a registry
         if: always()
         run: |
@@ -62,6 +93,3 @@ jobs:
             unpacked="$(docker run --rm --user 0 --entrypoint du "$ref" -sxb / 2>/dev/null | cut -f1 || true)"
             echo "$ref packed=$packed unpacked=$unpacked" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-      - name: Times
-        if: always()
-        run: node measure/measure.mjs "$BEFORE" "$AFTER" "$REMOTE"

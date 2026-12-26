@@ -11,6 +11,7 @@ export interface Order {
   customerId: string;
   items: Item[];
   discountPercent: number;
+  shippingNote: string | null;
   status: OrderStatus;
   createdAt: string;
 }

@@ -3,12 +3,13 @@ import type { Item, Order } from "../lib/types.js";
 
 const orders = new Map<string, Order>();
 
-export function insert(customerId: string, items: Item[], discountPercent: number): Order {
+export function insert(customerId: string, items: Item[], discountPercent: number, shippingNote: string | null = null): Order {
   const order: Order = {
     id: randomUUID(),
     customerId,
     items,
     discountPercent,
+    shippingNote,
     status: "open",
     createdAt: new Date().toISOString(),
   };

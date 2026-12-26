@@ -1,1 +1,10 @@
 *.test
+
+# build output
+/bin/
+*.out
+*.log
+
+# local agent files
+AGENTS.md
+CLAUDE.md

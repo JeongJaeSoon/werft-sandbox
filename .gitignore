@@ -8,3 +8,6 @@
 # local agent files
 AGENTS.md
 CLAUDE.md
+
+# local self-signed certs
+/certs/

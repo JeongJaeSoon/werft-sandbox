@@ -6,3 +6,9 @@ test:
 
 run:
 	go run ./cmd/mailworker
+
+certs:
+	./scripts/gen-cert.sh certs
+
+dev-relay: certs
+	go run ./cmd/devrelay

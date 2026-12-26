@@ -1,7 +1,7 @@
 name: orders-ci
 on:
   pull_request:
-    branches: [orders-api]
+    branches: [vl-merge-base-1227]
 jobs:
   check:
     runs-on: ubuntu-latest

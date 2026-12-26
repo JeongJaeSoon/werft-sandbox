@@ -25,6 +25,12 @@ curl -X POST http://127.0.0.1:3000/bookings \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00"}'
 ```
 
+To cancel, send `DELETE` with the booking id returned when it was created:
+
+```sh
+curl -X DELETE http://127.0.0.1:3000/bookings/<id>
+```
+
 Cancelling keeps the booking in the list with the status `cancelled`.
 
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.

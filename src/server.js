@@ -44,6 +44,11 @@ export function createApp({
       }
     }
     const match = pathname.match(/^\/bookings\/([^/]+)$/);
+    if (match && request.method === 'GET') {
+      const booking = store.get(match[1]);
+      if (!booking) throw new BookingError(404, 'booking not found');
+      return [200, toJson(booking)];
+    }
     if (match && request.method === 'DELETE') return [200, toJson(store.cancel(match[1]))];
     throw new BookingError(404, 'not found');
   }

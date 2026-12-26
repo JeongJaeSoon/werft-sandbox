@@ -16,7 +16,7 @@ export const ordersRouter = Router();
 
 ordersRouter.post("/", (req, res) => {
   const parsed = createSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.issues });
   const { customerId, items, discountPercent } = parsed.data;
   const order = store.insert(customerId, items, discountPercent);
   res.status(201).json({ ...order, total: calculateOrderTotal(order.items, order.discountPercent) });
@@ -37,7 +37,7 @@ const listSchema = z
 
 ordersRouter.get("/", (req, res) => {
   const parsed = listSchema.safeParse(req.query);
-  if (!parsed.success) return res.status(400).json({ errors: parsed.error.errors });
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.issues });
   const q = parsed.data;
   const { data, total } = store.list(q);
   res.json({

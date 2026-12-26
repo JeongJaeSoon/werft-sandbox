@@ -4,9 +4,17 @@ function subtotalOf(items: Item[]): number {
   return items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 }
 
+/**
+ * 금액 반올림 규칙의 유일한 정의: 원 단위, 0.5 는 0 에서 먼 쪽으로(음수도 대칭).
+ * 금액을 원 단위로 맞추는 모든 곳은 이 함수를 써야 한다.
+ */
+export function roundKrw(value: number): number {
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 /** 청구 금액(KRW). 합계에 할인을 적용한 뒤 한 번만 반올림한다. */
 export function calc2(items: Item[], discountPercent: number): number {
-  return Math.round((subtotalOf(items) * (100 - discountPercent)) / 100);
+  return roundKrw((subtotalOf(items) * (100 - discountPercent)) / 100);
 }
 
 /**

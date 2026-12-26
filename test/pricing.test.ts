@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calc2, lineAmounts } from "../src/lib/pricing.js";
+import { calc2, lineAmounts, roundKrw } from "../src/lib/pricing.js";
 
 describe("calc2", () => {
   it("sums lines", () => {
@@ -25,6 +25,26 @@ describe("receipt with discount", () => {
   });
   it("line amounts always sum to calc2", () => {
     for (const d of [1, 3, 7, 10, 12.5, 33, 50]) {
+      expect(lineAmounts(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
+    }
+  });
+});
+
+describe("negative amounts (refund lines)", () => {
+  it("roundKrw rounds half away from zero symmetrically", () => {
+    expect(roundKrw(2.5)).toBe(3);
+    expect(roundKrw(-2.5)).toBe(-3);
+    expect(roundKrw(-2.4)).toBe(-2);
+    expect(roundKrw(0)).toBe(0);
+  });
+  it("calc2 and lineAmounts agree for negative totals", () => {
+    const items = [
+      { sku: "a", quantity: 1, unitPrice: -1001 },
+      { sku: "b", quantity: 1, unitPrice: -1001 },
+      { sku: "c", quantity: 1, unitPrice: 500 },
+    ];
+    expect(calc2([{ sku: "a", quantity: 1, unitPrice: -5 }], 50)).toBe(-3);
+    for (const d of [0, 15, 33]) {
       expect(lineAmounts(items, d).reduce((a, b) => a + b, 0)).toBe(calc2(items, d));
     }
   });

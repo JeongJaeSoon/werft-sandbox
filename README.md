@@ -8,6 +8,8 @@ npm start      # http://localhost:3000
 npm test
 ```
 
+테스트는 `npm test`(vitest)로 실행합니다.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and adjust the values (export them in your shell or pass them to the container; the app does not load `.env` by itself).

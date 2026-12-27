@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { confirmationMail } from './mail.js';
-import { BookingError, createStore } from './store.js';
+import { BookingError, createStore, occurrencesOf } from './store.js';
 
 const MAX_BODY_BYTES = 10_000;
 
@@ -22,6 +22,14 @@ async function readJson(request) {
 function toJson(booking) {
   return {
     ...booking,
+    ...(booking.recurrence && {
+      occurrences: occurrencesOf(booking).map((o) => ({
+        index: o.index,
+        start: new Date(o.start).toISOString(),
+        end: new Date(o.end).toISOString(),
+        status: o.status,
+      })),
+    }),
     start: new Date(booking.start).toISOString(),
     end: new Date(booking.end).toISOString(),
     createdAt: new Date(booking.createdAt).toISOString(),
@@ -45,6 +53,10 @@ export function createApp({
       }
     }
     const match = pathname.match(/^\/bookings\/([^/]+)$/);
+    const occurrence = pathname.match(/^\/bookings\/([^/]+)\/occurrences\/(\d+)$/);
+    if (occurrence && request.method === 'DELETE') {
+      return [200, toJson(store.cancelOccurrence(occurrence[1], Number(occurrence[2])))];
+    }
     if (match && request.method === 'DELETE') return [200, toJson(store.cancel(match[1]))];
     throw new BookingError(404, 'not found');
   }

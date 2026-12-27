@@ -35,7 +35,7 @@ export function createApp({
 } = {}) {
   async function route(request) {
     const { pathname } = new URL(request.url, 'http://localhost');
-    if (pathname === '/health' && request.method === 'GET') return [200, { ok: true }];
+    if (pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return [200, { ok: true }];
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list().map(toJson)];
       if (request.method === 'POST') {

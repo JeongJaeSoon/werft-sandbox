@@ -46,3 +46,9 @@ test('reports health', async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
 });
+
+test('answers HEAD /health without a body', async () => {
+  const response = await fetch(`${base}/health`, { method: 'HEAD' });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '');
+});

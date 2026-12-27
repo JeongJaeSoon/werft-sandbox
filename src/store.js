@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { overlaps } from './overlap.js';
 
@@ -28,22 +28,57 @@ function parseText(value, field) {
   return value.trim();
 }
 
-// With a `file`, bookings are loaded from it on startup and rewritten after every change.
-// Writes are synchronous and go through a temp file + rename, so requests never interleave
-// and a crash mid-write cannot leave a half-written file.
+// With a `file`, bookings are kept in an append-only log (one JSON booking per line, the last line
+// for an id wins). Each change appends one line, so a write costs the same however many bookings
+// exist. Writes are synchronous, so requests never interleave. On startup the log is read
+// (a torn last line from a crash is ignored) and compacted via a temp file + rename.
 export function createStore({ file } = {}) {
   const bookings = new Map();
+  // Confirmed bookings per room, sorted by start. They never overlap, so they are sorted by end
+  // too, which lets the conflict check binary-search instead of scanning every booking.
+  const confirmed = new Map();
 
-  if (file && existsSync(file)) {
-    for (const booking of JSON.parse(readFileSync(file, 'utf8'))) bookings.set(booking.id, booking);
+  // First index whose booking ends after `time`.
+  function firstEndingAfter(list, time) {
+    let low = 0;
+    let high = list.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (list[mid].end > time) high = mid;
+      else low = mid + 1;
+    }
+    return low;
   }
 
-  function save() {
-    if (!file) return;
+  function index(booking) {
+    let list = confirmed.get(booking.room);
+    if (!list) confirmed.set(booking.room, (list = []));
+    const at = firstEndingAfter(list, booking.start);
+    if (booking.status === 'confirmed') list.splice(at, 0, booking);
+    else if (list[at] === booking) list.splice(at, 1);
+  }
+
+  if (file && existsSync(file)) {
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!line) continue;
+      try {
+        const booking = JSON.parse(line);
+        bookings.set(booking.id, booking);
+      } catch {
+        // torn write from a crash: only the last line can be affected
+      }
+    }
     mkdirSync(dirname(file), { recursive: true });
     const temp = `${file}.tmp`;
-    writeFileSync(temp, JSON.stringify([...bookings.values()]));
+    writeFileSync(temp, [...bookings.values()].map((booking) => `${JSON.stringify(booking)}\n`).join(''));
     renameSync(temp, file);
+  }
+  for (const booking of bookings.values()) index(booking);
+
+  function save(booking) {
+    if (!file) return;
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${JSON.stringify(booking)}\n`);
   }
 
   return {
@@ -60,18 +95,19 @@ export function createStore({ file } = {}) {
       if (booking.end <= booking.start) {
         throw new BookingError(400, 'end must be after start');
       }
-      for (const other of bookings.values()) {
-        if (other.status === 'confirmed' && other.room === booking.room && overlaps(booking, other)) {
-          throw new BookingError(409, 'the room is already booked at that time');
-        }
+      const list = confirmed.get(booking.room) ?? [];
+      const next = list[firstEndingAfter(list, booking.start)];
+      if (next && overlaps(booking, next)) {
+        throw new BookingError(409, 'the room is already booked at that time');
       }
       bookings.set(booking.id, booking);
       try {
-        save();
+        save(booking);
       } catch (error) {
         bookings.delete(booking.id);
         throw error;
       }
+      index(booking);
       return { ...booking };
     },
 
@@ -81,11 +117,12 @@ export function createStore({ file } = {}) {
       const previous = booking.status;
       booking.status = 'cancelled';
       try {
-        save();
+        save(booking);
       } catch (error) {
         booking.status = previous;
         throw error;
       }
+      index(booking);
       return { ...booking };
     },
 

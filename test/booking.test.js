@@ -67,7 +67,7 @@ test('cancelling an unknown booking fails', () => {
   assert.throws(() => createStore().cancel('missing'), { status: 404 });
 });
 
-test('persisted bookings survive a new store and stay valid after concurrent-style bursts', async () => {
+test('persisted bookings survive a new store', async () => {
   const { mkdtempSync, readFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -81,5 +81,18 @@ test('persisted bookings survive a new store and stay valid after concurrent-sty
   assert.deepEqual(second.list(), first.list());
   assert.equal(second.get(made.id).status, 'confirmed');
   assert.equal(second.get(gone.id).status, 'cancelled');
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).length, 2);
+  assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 2);
+});
+
+test('ignores a torn last line and keeps the conflict check after reload', async () => {
+  const { mkdtempSync, appendFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const file = join(mkdtempSync(join(tmpdir(), 'bk-')), 'bookings.json');
+  const first = createStore({ file });
+  first.create(slot('10:00', '11:00'));
+  appendFileSync(file, '{"id":"x","ro');
+  const second = createStore({ file });
+  assert.equal(second.list().length, 1);
+  assert.throws(() => second.create(slot('10:30', '11:30')), { status: 409 });
 });

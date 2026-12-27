@@ -66,3 +66,9 @@ test('rejects invalid input', () => {
 test('cancelling an unknown booking fails', () => {
   assert.throws(() => createStore().cancel('missing'), { status: 404 });
 });
+
+test('treats room names case-insensitively', () => {
+  const store = createStore();
+  store.create(slot('14:00', '15:00'));
+  assert.throws(() => store.create(slot('14:00', '15:00', { room: 'a' })), { status: 409 });
+});

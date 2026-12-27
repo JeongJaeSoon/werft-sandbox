@@ -33,7 +33,7 @@ export function createStore() {
     create(input) {
       const booking = {
         id: randomUUID(),
-        room: parseText(input?.room, 'room'),
+        room: parseText(input?.room, 'room').toLowerCase(),
         title: parseText(input?.title, 'title'),
         start: parseTime(input?.start, 'start'),
         end: parseTime(input?.end, 'end'),

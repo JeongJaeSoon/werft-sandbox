@@ -3,10 +3,15 @@ export function confirmationSubject(booking) {
   return `[Study meetup] ${booking.title} on ${date} is confirmed`;
 }
 
-export function confirmationMail(booking, { from, timeZone }) {
+function formatSender(address, name) {
+  const clean = name?.replace(/[\r\n"<>]/g, ' ').trim();
+  return clean ? `"${clean}" <${address}>` : address;
+}
+
+export function confirmationMail(booking, { from, fromName, timeZone }) {
   const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' });
   return {
-    from,
+    from: formatSender(from, fromName),
     subject: confirmationSubject(booking),
     text: `Room ${booking.room}, ${time.format(booking.start)}-${time.format(booking.end)} (${timeZone})`,
   };

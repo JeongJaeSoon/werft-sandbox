@@ -18,3 +18,8 @@ test('shows local meetup times in the body', () => {
   assert.equal(mail.from, 'meetups@example.com');
   assert.equal(mail.text, 'Room A, 14:00-15:00 (Asia/Seoul)');
 });
+
+test('adds the sender name to the from header when given', () => {
+  const mail = confirmationMail(booking, { from: 'meetups@example.com', fromName: 'Study Meetup', timeZone: 'Asia/Seoul' });
+  assert.equal(mail.from, '"Study Meetup" <meetups@example.com>');
+});

@@ -31,6 +31,7 @@ function toJson(booking) {
 export function createApp({
   store = createStore(),
   from = 'meetups@example.com',
+  fromName,
   timeZone = 'Asia/Seoul',
 } = {}) {
   async function route(request) {
@@ -40,7 +41,7 @@ export function createApp({
       if (request.method === 'GET') return [200, store.list().map(toJson)];
       if (request.method === 'POST') {
         const booking = store.create(await readJson(request));
-        const mail = confirmationMail(booking, { from, timeZone });
+        const mail = confirmationMail(booking, { from, fromName, timeZone });
         return [201, { booking: toJson(booking), mail }];
       }
     }

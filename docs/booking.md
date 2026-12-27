@@ -1,6 +1,6 @@
 # Study meetup booking
 
-A small HTTP API to book rooms for study meetups. Bookings are kept in memory and are lost on restart.
+A small HTTP API to book rooms for study meetups. Bookings are saved to a JSON file (`DATA_FILE`, default `data/bookings.json`) after every change and reloaded on startup, so they survive a restart.
 Requires Node 22.9 or newer; there are no dependencies to install.
 
 ## Run

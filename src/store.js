@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { overlaps } from './overlap.js';
 
 export class BookingError extends Error {
@@ -26,8 +28,23 @@ function parseText(value, field) {
   return value.trim();
 }
 
-export function createStore() {
+// With a `file`, bookings are loaded from it on startup and rewritten after every change.
+// Writes are synchronous and go through a temp file + rename, so requests never interleave
+// and a crash mid-write cannot leave a half-written file.
+export function createStore({ file } = {}) {
   const bookings = new Map();
+
+  if (file && existsSync(file)) {
+    for (const booking of JSON.parse(readFileSync(file, 'utf8'))) bookings.set(booking.id, booking);
+  }
+
+  function save() {
+    if (!file) return;
+    mkdirSync(dirname(file), { recursive: true });
+    const temp = `${file}.tmp`;
+    writeFileSync(temp, JSON.stringify([...bookings.values()]));
+    renameSync(temp, file);
+  }
 
   return {
     create(input) {
@@ -49,13 +66,26 @@ export function createStore() {
         }
       }
       bookings.set(booking.id, booking);
+      try {
+        save();
+      } catch (error) {
+        bookings.delete(booking.id);
+        throw error;
+      }
       return { ...booking };
     },
 
     cancel(id) {
       const booking = bookings.get(id);
       if (!booking) throw new BookingError(404, 'booking not found');
+      const previous = booking.status;
       booking.status = 'cancelled';
+      try {
+        save();
+      } catch (error) {
+        booking.status = previous;
+        throw error;
+      }
       return { ...booking };
     },
 

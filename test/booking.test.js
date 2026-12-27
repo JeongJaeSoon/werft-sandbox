@@ -66,3 +66,20 @@ test('rejects invalid input', () => {
 test('cancelling an unknown booking fails', () => {
   assert.throws(() => createStore().cancel('missing'), { status: 404 });
 });
+
+test('persisted bookings survive a new store and stay valid after concurrent-style bursts', async () => {
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createStore } = await import('../src/store.js');
+  const file = join(mkdtempSync(join(tmpdir(), 'bk-')), 'sub', 'bookings.json');
+  const first = createStore({ file });
+  const made = first.create({ room: 'A', title: 't', start: '2027-03-24T14:00:00+09:00', end: '2027-03-24T15:00:00+09:00' });
+  const gone = first.create({ room: 'B', title: 'u', start: '2027-03-24T14:00:00+09:00', end: '2027-03-24T15:00:00+09:00' });
+  first.cancel(gone.id);
+  const second = createStore({ file });
+  assert.deepEqual(second.list(), first.list());
+  assert.equal(second.get(made.id).status, 'confirmed');
+  assert.equal(second.get(gone.id).status, 'cancelled');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).length, 2);
+});

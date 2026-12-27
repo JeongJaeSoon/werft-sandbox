@@ -9,6 +9,7 @@ npm test
 ```
 
 예약 시간은 UTC로 저장합니다.
+공휴일에는 예약을 받지 않습니다.
 
 ## Configuration
 

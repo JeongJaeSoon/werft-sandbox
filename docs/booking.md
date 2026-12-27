@@ -26,6 +26,7 @@ curl -X POST http://127.0.0.1:3000/bookings \
 ```
 
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.
+利用時間は9時から21時まで
 
 ## Test
 

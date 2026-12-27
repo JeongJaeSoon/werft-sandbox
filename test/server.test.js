@@ -40,3 +40,9 @@ test('answers bad requests with an error', async () => {
   assert.equal((await post('x'.repeat(20_000))).status, 413);
   assert.equal((await fetch(`${base}/nothing`)).status, 404);
 });
+
+test('reports health', async () => {
+  const response = await fetch(`${base}/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+});

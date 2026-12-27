@@ -1,0 +1,9 @@
+{
+  "name": "browser-versions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Which Chromium each Electron release ships.",
+  "dependencies": {
+    "electron-to-chromium": "1.5.515"
+  }
+}

@@ -27,6 +27,8 @@ curl -X POST http://127.0.0.1:3000/bookings \
 
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.
 
+Quiet hours are from noon to 1pm (12:00–13:00).
+
 ## Test
 
 ```sh

@@ -25,6 +25,8 @@ curl -X POST http://127.0.0.1:3000/bookings \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00"}'
 ```
 
+`room` is a free-form, non-empty text; leading and trailing spaces are removed. The examples and tests use short names such as `"A"`, `"B"` and `"C"`. Names are compared as written, so `"A"` and `"a"` are different rooms, and two bookings conflict only when their room names are identical.
+
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.
 
 ## Test

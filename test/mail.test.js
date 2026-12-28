@@ -25,3 +25,8 @@ test('subject date uses the meetup time zone, not UTC', () => {
   const mail = confirmationMail(early, { from: 'm@example.com', timeZone: 'Asia/Seoul' });
   assert.match(mail.subject, /on 2027-03-24 /);
 });
+
+test('subject date is correct for a meetup starting exactly at 09:00 KST', () => {
+  const nine = { ...booking, start: Date.parse('2027-03-24T09:00:00+09:00'), end: Date.parse('2027-03-24T10:00:00+09:00') };
+  assert.equal(confirmationSubject(nine, 'Asia/Seoul'), '[Study meetup] Reading group on 2027-03-24 is confirmed');
+});

@@ -18,3 +18,10 @@ test('shows local meetup times in the body', () => {
   assert.equal(mail.from, 'meetups@example.com');
   assert.equal(mail.text, 'Room A, 14:00-15:00 (Asia/Seoul)');
 });
+
+test('subject date uses the meetup time zone, not UTC', () => {
+  const early = { ...booking, start: Date.parse('2027-03-24T08:00:00+09:00'), end: Date.parse('2027-03-24T09:00:00+09:00') };
+  assert.equal(confirmationSubject(early, 'Asia/Seoul'), '[Study meetup] Reading group on 2027-03-24 is confirmed');
+  const mail = confirmationMail(early, { from: 'm@example.com', timeZone: 'Asia/Seoul' });
+  assert.match(mail.subject, /on 2027-03-24 /);
+});

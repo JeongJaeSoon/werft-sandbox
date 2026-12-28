@@ -32,3 +32,5 @@ Copy `.env.example` to `.env` and adjust the values (export them in your shell o
 | POST | /orders/:id/cancel | cancel |
 
 Totals are computed by `calculateOrderTotal` in `src/lib/pricing.ts`. See `docs/pricing.md`.
+
+회의실 문의는 평일에 받습니다.

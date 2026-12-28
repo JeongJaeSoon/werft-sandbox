@@ -19,6 +19,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists bookings. |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
+| `GET` | `/health` | Health check. Returns `200` with `{"ok":true}`. `HEAD` is also accepted and returns no body. |
 
 ```sh
 curl -X POST http://127.0.0.1:3000/bookings \

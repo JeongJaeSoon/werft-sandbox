@@ -50,11 +50,16 @@ test('frees the time slot after cancelling', () => {
 
 test('keeps the creation time of a booking', () => {
   const store = createStore();
+  const before = Date.now();
   const first = store.create(slot('14:00', '15:00'));
+  const after = Date.now();
+  // Keep the original value as a plain number, so later changes to any object cannot affect it.
+  const originalCreatedAt = Number(first.createdAt);
+  assert.ok(originalCreatedAt >= before && originalCreatedAt <= after);
   for (let i = 0; i < FOLLOW_UPS; i += 1) {
     store.create(slot('14:00', '15:00', { room: `B${i}` }));
   }
-  assert.equal(store.get(first.id).createdAt, Date.now());
+  assert.equal(store.get(first.id).createdAt, originalCreatedAt);
 });
 
 test('rejects invalid input', () => {

@@ -64,8 +64,10 @@ export function createStore() {
       return booking && { ...booking };
     },
 
-    list() {
-      return [...bookings.values()].map((booking) => ({ ...booking }));
+    list({ includeCancelled = false } = {}) {
+      return [...bookings.values()]
+        .filter((booking) => includeCancelled || booking.status === 'confirmed')
+        .map((booking) => ({ ...booking }));
     },
   };
 }

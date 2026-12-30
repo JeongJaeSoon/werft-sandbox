@@ -81,3 +81,13 @@ test('overlaps() detects a one-minute overlap, in both argument orders', () => {
   assert.equal(overlaps(first, second), true);
   assert.equal(overlaps(second, first), true);
 });
+
+test('list hides cancelled bookings unless asked', () => {
+  const store = createStore();
+  const kept = store.create(slot('14:00', '15:00'));
+  const dropped = store.create(slot('16:00', '17:00'));
+  store.cancel(dropped.id);
+  assert.deepEqual(store.list().map((item) => item.id), [kept.id]);
+  assert.deepEqual(store.list({ includeCancelled: false }).map((item) => item.id), [kept.id]);
+  assert.deepEqual(store.list({ includeCancelled: true }).map((item) => item.id), [kept.id, dropped.id]);
+});

@@ -52,3 +52,20 @@ test('answers HEAD /health without a body', async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), '');
 });
+
+test('hides cancelled bookings unless includeCancelled=true', async () => {
+  const created = await post(JSON.stringify({
+    room: 'Z',
+    title: 'Cancelled one',
+    start: '2027-04-01T14:00:00+09:00',
+    end: '2027-04-01T15:00:00+09:00',
+  }));
+  const { booking } = await created.json();
+  await fetch(`${base}/bookings/${booking.id}`, { method: 'DELETE' });
+
+  const ids = async (query) => (await (await fetch(`${base}/bookings${query}`)).json()).map((item) => item.id);
+  assert.ok(!(await ids('')).includes(booking.id));
+  assert.ok(!(await ids('?includeCancelled=false')).includes(booking.id));
+  assert.ok(!(await ids('?includeCancelled=1')).includes(booking.id));
+  assert.ok((await ids('?includeCancelled=true')).includes(booking.id));
+});

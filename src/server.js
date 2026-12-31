@@ -28,11 +28,34 @@ function toJson(booking) {
   };
 }
 
+const DEFAULT_FROM = 'meetups@example.com';
+const DEFAULT_TIME_ZONE = 'Asia/Seoul';
+
+// An empty value (for example `TIMEZONE=` in .env) means "not set".
+function textOrDefault(value, fallback) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback;
+}
+
+function resolveTimeZone(value) {
+  const timeZone = textOrDefault(value, DEFAULT_TIME_ZONE);
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+  } catch {
+    throw new Error(`invalid time zone: "${timeZone}" (use an IANA name such as Asia/Seoul)`);
+  }
+  return timeZone;
+}
+
 export function createApp({
   store = createStore(),
-  from = 'meetups@example.com',
-  timeZone = 'Asia/Seoul',
+  from,
+  timeZone,
 } = {}) {
+  // Resolve once at startup so a bad setting fails here, not in the middle of a POST
+  // after the booking has already been stored.
+  from = textOrDefault(from, DEFAULT_FROM);
+  timeZone = resolveTimeZone(timeZone);
+
   async function route(request) {
     const { pathname, searchParams } = new URL(request.url, 'http://localhost');
     if (pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return [200, { ok: true }];

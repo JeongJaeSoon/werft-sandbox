@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { overlaps } from '../src/overlap.js';
 import { createStore } from '../src/store.js';
 
 const FOLLOW_UPS = 14;
@@ -65,4 +66,18 @@ test('rejects invalid input', () => {
 
 test('cancelling an unknown booking fails', () => {
   assert.throws(() => createStore().cancel('missing'), { status: 404 });
+});
+
+test('overlaps() treats adjacent intervals as not overlapping, in both argument orders', () => {
+  const first = { start: Date.parse('2027-03-10T14:00:00+09:00'), end: Date.parse('2027-03-10T15:00:00+09:00') };
+  const second = { start: Date.parse('2027-03-10T15:00:00+09:00'), end: Date.parse('2027-03-10T16:00:00+09:00') };
+  assert.equal(overlaps(first, second), false);
+  assert.equal(overlaps(second, first), false);
+});
+
+test('overlaps() detects a one-minute overlap, in both argument orders', () => {
+  const first = { start: Date.parse('2027-03-10T14:00:00+09:00'), end: Date.parse('2027-03-10T15:00:00+09:00') };
+  const second = { start: Date.parse('2027-03-10T14:59:00+09:00'), end: Date.parse('2027-03-10T16:00:00+09:00') };
+  assert.equal(overlaps(first, second), true);
+  assert.equal(overlaps(second, first), true);
 });

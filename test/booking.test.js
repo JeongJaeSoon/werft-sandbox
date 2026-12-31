@@ -154,3 +154,10 @@ test('list with a room filter returns copies', () => {
   store.list({ room: 'A' })[0].status = 'cancelled';
   assert.equal(store.get(created.id).status, 'confirmed');
 });
+
+test('rejects a one-minute overlap with a single 10-11 booking', () => {
+  const store = createStore();
+  store.create(slot('10:00', '11:00'));
+  assert.throws(() => store.create(slot('10:59', '11:30')), { status: 409 });
+  assert.equal(store.list().length, 1);
+});

@@ -1,0 +1,53 @@
+# AGENTS.md
+
+Guidance for people and coding agents working in this repository.
+
+## Project
+
+A small HTTP API for booking rooms for study meetups. Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication. Node 22.9 or newer is required; there are no dependencies to install.
+
+See [README.md](README.md) for an overview and [docs/booking.md](docs/booking.md) for the API reference.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/main.js` | Entry point. Reads `PORT`, `MAIL_FROM` and `TIMEZONE` and starts the server. |
+| `src/server.js` | HTTP routing, request parsing, startup resolution of `MAIL_FROM` and `TIMEZONE`. |
+| `src/store.js` | In-memory booking store, input validation and `BookingError`. |
+| `src/overlap.js` | Interval overlap check. Intervals are half-open `[start, end)`. |
+| `src/mail.js` | Builds the confirmation mail (nothing is actually sent). |
+| `test/` | Unit and API tests (`node --test`). |
+| `soak/` | Long-running repeated booking and cancelling test. |
+| `docs/booking.md` | API behaviour reference. |
+
+## Commands
+
+```sh
+npm start           # starts the server (reads .env if present)
+npm test            # unit and API tests
+npm run test:soak   # about two minutes of repeated booking and cancelling
+```
+
+Run `npm test` before every pull request. Run `npm run test:soak` as well when a change touches `src/`. A documentation-only change may skip it; say so in the pull request.
+
+## Behaviour rules
+
+Keep code, tests and `docs/booking.md` in step: when behaviour changes, update all three.
+
+- **Room names** are compared case-insensitively and ignoring leading and trailing spaces, so `A`, `a` and ` a ` are the same room. This applies to conflict checks on `POST /bookings` and to the `room` filter on `GET /bookings`. A booking keeps the name as it was written (trimmed) when it was created. Use the `roomKey` helper in `src/store.js` for every room comparison.
+- **Overlap** is half-open: a booking may start exactly when another one in the same room ends. Only `confirmed` bookings block a room; cancelled ones do not.
+- **Times** (`start`, `end`) must be ISO 8601 with an explicit offset (`Z`, `+hh:mm` or `-hh:mm`). The date and time must exist: month 1-12, a day that is in that month (leap years respected, so `2028-02-29` is valid and `2027-02-29` is not), hour 0-23, minute and second 0-59, offset hours 0-23 and offset minutes 0-59. Seconds are optional and may have a fraction. `24:00`, `2027-02-30` and `+24:00` are rejected with `400`. `end` must be after `start`.
+- **Listing**: `GET /bookings` returns only `confirmed` bookings. `includeCancelled=true` (exactly `true`) adds cancelled ones. `room=<name>` filters by room; an empty or blank `room`, or `room` given more than once, is `400`; a room with no bookings gives `200` and `[]`.
+- **Configuration** is resolved once when the server starts, not per request:
+  - `TIMEZONE` (default `Asia/Seoul`) and `MAIL_FROM` (default `meetups@example.com`): an empty or whitespace-only value means the default, and surrounding spaces are trimmed.
+  - An invalid `TIMEZONE` stops the server at startup with an error, so a bad setting never fails in the middle of a `POST` after the booking was stored.
+- **Errors** are `BookingError` with an HTTP status (`400`, `404`, `409`, `413`). Anything else is logged and returned as `500 internal error`.
+
+## Conventions
+
+- Plain ES modules, no runtime dependencies. Do not add one without a good reason.
+- Add or update tests in `test/` for every behaviour change, including rejection cases.
+- This is a public repository: pull request titles and bodies, commit messages, code, comments and documentation are written in English, and must not contain personal names or internal conversations.
+- Make changes on a new branch and open a pull request; do not push to `main`.
+- Do not commit secrets. `.env` is for local use; `.env.example` shows the variables.

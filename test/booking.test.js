@@ -50,11 +50,16 @@ test('frees the time slot after cancelling', () => {
 
 test('keeps the creation time of a booking', () => {
   const store = createStore();
+  const before = Date.now();
   const first = store.create(slot('14:00', '15:00'));
+  const after = Date.now();
+  // Keep the original value as a plain number, so later changes to any object cannot affect it.
+  const originalCreatedAt = Number(first.createdAt);
+  assert.ok(originalCreatedAt >= before && originalCreatedAt <= after);
   for (let i = 0; i < FOLLOW_UPS; i += 1) {
     store.create(slot('14:00', '15:00', { room: `B${i}` }));
   }
-  assert.equal(store.get(first.id).createdAt, Date.now());
+  assert.equal(store.get(first.id).createdAt, originalCreatedAt);
 });
 
 test('rejects invalid input', () => {
@@ -80,4 +85,14 @@ test('overlaps() detects a one-minute overlap, in both argument orders', () => {
   const second = { start: Date.parse('2027-03-10T14:59:00+09:00'), end: Date.parse('2027-03-10T16:00:00+09:00') };
   assert.equal(overlaps(first, second), true);
   assert.equal(overlaps(second, first), true);
+});
+
+test('list hides cancelled bookings unless asked', () => {
+  const store = createStore();
+  const kept = store.create(slot('14:00', '15:00'));
+  const dropped = store.create(slot('16:00', '17:00'));
+  store.cancel(dropped.id);
+  assert.deepEqual(store.list().map((item) => item.id), [kept.id]);
+  assert.deepEqual(store.list({ includeCancelled: false }).map((item) => item.id), [kept.id]);
+  assert.deepEqual(store.list({ includeCancelled: true }).map((item) => item.id), [kept.id, dropped.id]);
 });

@@ -74,6 +74,12 @@ export function createApp({
       }
     }
     const match = pathname.match(/^\/bookings\/([^/]+)$/);
+    if (match && request.method === 'PATCH') {
+      const { booking, changed } = store.update(match[1], await readJson(request));
+      // Every field of the mail comes from room, title, start or end, so any real change renews it.
+      const mail = changed ? confirmationMail(booking, { from, timeZone }) : null;
+      return [200, { booking: toJson(booking), mail }];
+    }
     if (match && request.method === 'DELETE') return [200, toJson(store.cancel(match[1]))];
     throw new BookingError(404, 'not found');
   }

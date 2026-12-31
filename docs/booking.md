@@ -26,6 +26,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only (see below). |
+| `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
 
 ```sh
@@ -33,9 +34,24 @@ curl -X POST http://127.0.0.1:3000/bookings \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00"}'
 ```
 
-Room names are compared case-insensitively and without surrounding spaces, so `A`, `a` and ` a ` are the same room: booking `a` while `A` is taken at that time gives `409`. A booking keeps the room name as it was written when it was created.
+Room names are compared case-insensitively and without surrounding spaces, so `A`, `a` and ` a ` are the same room: booking `a` while `A` is taken at that time gives `409`. A booking keeps the room name as it was last written, when it was created or updated.
 
 `GET /bookings?room=A` lists only that room's bookings, matching the name the same way (`room=a` finds the same bookings). It combines with `includeCancelled=true`. An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
+
+### Updating a booking
+
+`PATCH /bookings/:id` takes a JSON object with at least one of `room`, `title`, `start` and `end`. Fields that are left out keep their value. The values are checked like on `POST`, after merging them with the stored booking, so a change of `start` alone or `end` alone must still leave `end` after `start`. To move a booking, send both `start` and `end`.
+
+```sh
+curl -X PATCH http://127.0.0.1:3000/bookings/<id> -d '{"title":"Reading group (moved)","start":"2027-03-24T20:00:00+09:00","end":"2027-03-24T22:00:00+09:00"}'
+```
+
+- The answer is `200` with `{ "booking": ..., "mail": ... }`. `mail` is a new confirmation mail (still not sent) when `room`, `title`, `start` or `end` really changed, because all of them appear in the mail. A change of the room name's case only (`A` to `a`) counts as a change: the stored name changes. When every value is the same as before after trimming, nothing changes and `mail` is `null`.
+- A booking may overlap its own previous time, so it can be extended or shifted. Other confirmed bookings in the target room still give `409`; cancelled ones do not. The check runs only when `room`, `start` or `end` changes.
+- A failed update changes nothing.
+- `404` if the booking does not exist. `409` if it is cancelled (`a cancelled booking cannot be modified`); a cancelled booking cannot be revived.
+- `400` for a body that is not a JSON object, an empty object, an unknown field (including `id`, `status` and `createdAt`), an empty or blank `room` or `title`, or an invalid time. The first problem found is reported. An unreadable body is `400` and one over 10 000 bytes is `413`, before the booking is looked up.
+- Unknown fields are ignored by `POST /bookings`, but rejected by `PATCH`.
 
 Times need an explicit offset (`Z` or `+hh:mm` / `-hh:mm`). The date and time must exist: month 1-12, a day that is in that month (`2028-02-29` is fine, `2027-02-29` is not), hour 0-23, minute and second 0-59, and an offset with hours 0-23 and minutes 0-59. Seconds are optional and may have a fraction. `24:00`, `2027-02-30` and `+24:00` are rejected with `400` (`start`/`end` must be an ISO 8601 time with an offset). A booking may start exactly when another one in the same room ends.
 

@@ -53,8 +53,25 @@ function parseText(value, field) {
 // The stored name keeps the case it was booked with.
 const roomKey = (room) => room.trim().toLowerCase();
 
+const PATCHABLE_FIELDS = ['room', 'title', 'start', 'end'];
+
 export function createStore() {
   const bookings = new Map();
+
+  // Only confirmed bookings block a room. `ignoreId` lets an update skip the booking being changed,
+  // so it may overlap its own previous time.
+  function assertNoConflict(candidate, ignoreId) {
+    for (const other of bookings.values()) {
+      if (
+        other.id !== ignoreId &&
+        other.status === 'confirmed' &&
+        roomKey(other.room) === roomKey(candidate.room) &&
+        overlaps(candidate, other)
+      ) {
+        throw new BookingError(409, 'the room is already booked at that time');
+      }
+    }
+  }
 
   return {
     create(input) {
@@ -70,13 +87,44 @@ export function createStore() {
       if (booking.end <= booking.start) {
         throw new BookingError(400, 'end must be after start');
       }
-      for (const other of bookings.values()) {
-        if (other.status === 'confirmed' && roomKey(other.room) === roomKey(booking.room) && overlaps(booking, other)) {
-          throw new BookingError(409, 'the room is already booked at that time');
-        }
-      }
+      assertNoConflict(booking);
       bookings.set(booking.id, booking);
       return { ...booking };
+    },
+
+    // Changes room, title, start and/or end of a confirmed booking. Everything is checked on a
+    // copy first and the stored booking is replaced only at the end, so a failed update changes
+    // nothing. This must stay synchronous: no `await` between the checks and `bookings.set`.
+    // Returns the booking and whether any value actually changed.
+    update(id, patch) {
+      const current = bookings.get(id);
+      if (!current) throw new BookingError(404, 'booking not found');
+      if (current.status !== 'confirmed') {
+        throw new BookingError(409, 'a cancelled booking cannot be modified');
+      }
+      if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new BookingError(400, 'request body must be a JSON object');
+      }
+      const unknown = Object.keys(patch).find((key) => !PATCHABLE_FIELDS.includes(key));
+      if (unknown !== undefined) throw new BookingError(400, `unknown field: ${unknown}`);
+      if (!PATCHABLE_FIELDS.some((field) => field in patch)) {
+        throw new BookingError(400, 'at least one of room, title, start, end is required');
+      }
+
+      const next = { ...current };
+      if ('room' in patch) next.room = parseText(patch.room, 'room');
+      if ('title' in patch) next.title = parseText(patch.title, 'title');
+      if ('start' in patch) next.start = parseTime(patch.start, 'start');
+      if ('end' in patch) next.end = parseTime(patch.end, 'end');
+      if (next.end <= next.start) {
+        throw new BookingError(400, 'end must be after start');
+      }
+
+      const changed = PATCHABLE_FIELDS.some((field) => next[field] !== current[field]);
+      const moved = ['room', 'start', 'end'].some((field) => next[field] !== current[field]);
+      if (moved) assertNoConflict(next, id);
+      if (changed) bookings.set(id, next);
+      return { booking: { ...next }, changed };
     },
 
     cancel(id) {

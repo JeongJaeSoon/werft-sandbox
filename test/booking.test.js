@@ -207,3 +207,143 @@ test('accepts valid edge dates, times and offsets', () => {
     assert.equal(booking.end, Date.parse(end), end);
   }
 });
+
+const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
+
+test('update changes only the title and keeps everything else', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  const { booking, changed } = store.update(created.id, { title: '  Renamed  ' });
+  assert.equal(changed, true);
+  assert.equal(booking.title, 'Renamed');
+  assert.equal(booking.room, 'A');
+  assert.equal(booking.start, created.start);
+  assert.equal(booking.end, created.end);
+  assert.equal(booking.id, created.id);
+  assert.equal(booking.status, 'confirmed');
+  assert.equal(booking.createdAt, created.createdAt);
+  assert.equal(store.get(created.id).title, 'Renamed');
+});
+
+test('update with the same values changes nothing', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  const result = store.update(created.id, { title: ' Reading group ', room: ' A ', start: new Date(created.start).toISOString(), end: new Date(created.end).toISOString() });
+  assert.equal(result.changed, false);
+  assert.deepEqual(result.booking, created);
+});
+
+test('update changes the time and the room', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  const moved = store.update(created.id, { start: '2027-03-10T13:00:00+09:00', end: '2027-03-10T14:00:00+09:00' });
+  assert.equal(moved.changed, true);
+  assert.equal(hhmm(moved.booking.start), '04:00');
+  const other = store.update(created.id, { room: 'B' });
+  assert.equal(other.booking.room, 'B');
+});
+
+test('update may overlap the booking own previous time', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  assert.equal(store.update(created.id, { end: '2027-03-10T12:00:00+09:00' }).booking.end, Date.parse('2027-03-10T12:00:00+09:00'));
+  assert.equal(store.update(created.id, { start: '2027-03-10T10:30:00+09:00', end: '2027-03-10T11:30:00+09:00' }).changed, true);
+});
+
+test('update can pull start earlier or push end later on its own', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  const earlier = store.update(created.id, { start: '2027-03-10T09:00:00+09:00' });
+  assert.equal(earlier.booking.start, Date.parse('2027-03-10T09:00:00+09:00'));
+  assert.equal(earlier.booking.end, created.end);
+  const later = store.update(created.id, { end: '2027-03-10T12:00:00+09:00' });
+  assert.equal(later.booking.end, Date.parse('2027-03-10T12:00:00+09:00'));
+});
+
+test('update rejects a single-field change that makes end not after start', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  for (const patch of [
+    { start: '2027-03-10T11:00:00+09:00' },
+    { start: '2027-03-10T12:00:00+09:00' },
+    { end: '2027-03-10T10:00:00+09:00' },
+    { end: '2027-03-10T09:00:00+09:00' },
+  ]) {
+    assert.throws(() => store.update(created.id, patch), { status: 400, message: 'end must be after start' });
+  }
+  assert.deepEqual(store.get(created.id), created);
+});
+
+test('update rejects overlaps with other confirmed bookings and leaves the booking unchanged', () => {
+  const store = createStore();
+  store.create(slot('12:00', '13:00'));
+  const created = store.create(slot('10:00', '11:00'));
+  assert.throws(() => store.update(created.id, { end: '2027-03-10T12:01:00+09:00' }), { status: 409 });
+  assert.throws(
+    () => store.update(created.id, { title: 'New', start: '2027-03-10T12:30:00+09:00', end: '2027-03-10T13:30:00+09:00' }),
+    { status: 409 },
+  );
+  assert.deepEqual(store.get(created.id), created);
+});
+
+test('update allows back-to-back, cancelled slots and other rooms', () => {
+  const store = createStore();
+  const next = store.create(slot('12:00', '13:00'));
+  const created = store.create(slot('10:00', '11:00'));
+  assert.equal(store.update(created.id, { end: '2027-03-10T12:00:00+09:00' }).changed, true);
+  store.cancel(next.id);
+  assert.equal(store.update(created.id, { end: '2027-03-10T13:00:00+09:00' }).changed, true);
+  store.create({ ...slot('14:00', '15:00'), room: 'B' });
+  assert.equal(store.update(created.id, { start: '2027-03-10T14:00:00+09:00', end: '2027-03-10T15:00:00+09:00' }).changed, true);
+});
+
+test('update checks the target room when the room changes', () => {
+  const store = createStore();
+  store.create({ ...slot('10:00', '11:00'), room: 'B' });
+  const created = store.create(slot('10:30', '11:30'));
+  assert.throws(() => store.update(created.id, { room: ' b ' }), { status: 409 });
+  assert.equal(store.get(created.id).room, 'A');
+});
+
+test('update treats a room that differs only in case as a change and stores the new spelling', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  const result = store.update(created.id, { room: ' a ' });
+  assert.equal(result.changed, true);
+  assert.equal(result.booking.room, 'a');
+});
+
+test('update refuses cancelled and unknown bookings', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  store.cancel(created.id);
+  assert.throws(() => store.update(created.id, { title: 'X' }), { status: 409, message: 'a cancelled booking cannot be modified' });
+  assert.equal(store.get(created.id).status, 'cancelled');
+  assert.throws(() => store.update('missing', { title: 'X' }), { status: 404 });
+});
+
+test('update rejects bad bodies, unknown fields and invalid values', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00'));
+  for (const body of [null, [], 'x', 1, undefined]) {
+    assert.throws(() => store.update(created.id, body), { status: 400, message: 'request body must be a JSON object' });
+  }
+  assert.throws(() => store.update(created.id, {}), { status: 400 });
+  for (const field of ['status', 'id', 'createdAt', 'titel']) {
+    assert.throws(() => store.update(created.id, { title: 'X', [field]: 'cancelled' }), { status: 400, message: `unknown field: ${field}` });
+  }
+  for (const patch of [{ title: '' }, { title: '   ' }, { title: null }, { room: ' ' }, { room: 1 }]) {
+    assert.throws(() => store.update(created.id, patch), { status: 400 });
+  }
+  for (const value of ['2027-03-10T10:00:00', '2027-03-10T24:00:00+09:00', '2027-02-30T10:00:00+09:00', '2027-03-10T10:00:00+24:00', 5]) {
+    assert.throws(() => store.update(created.id, { start: value }), { status: 400, message: /start must be an ISO 8601/ });
+  }
+  assert.deepEqual(store.get(created.id), created);
+});
+
+test('update accepts a leap day', () => {
+  const store = createStore();
+  const created = store.create({ room: 'A', title: 'T', start: '2028-02-28T10:00:00Z', end: '2028-02-28T11:00:00Z' });
+  const result = store.update(created.id, { start: '2028-02-29T10:00:00Z', end: '2028-02-29T11:00:00Z' });
+  assert.equal(result.booking.start, Date.parse('2028-02-29T10:00:00Z'));
+});

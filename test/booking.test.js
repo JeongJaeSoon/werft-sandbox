@@ -103,6 +103,10 @@ test('treats room names that differ only in case or spaces as the same room, in 
   assert.throws(() => store.create(slot('14:30', '15:30', { room: 'A' })), { status: 409 });
   assert.throws(() => store.create(slot('14:30', '15:30', { room: ' a ' })), { status: 409 });
   assert.equal(store.create(slot('15:00', '16:00', { room: 'A' })).status, 'confirmed');
+
+  const reverse = createStore();
+  reverse.create(slot('14:00', '15:00', { room: 'A' }));
+  assert.throws(() => reverse.create(slot('14:30', '15:30', { room: 'a' })), { status: 409 });
 });
 
 test('keeps the original case of the room name', () => {

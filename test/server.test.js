@@ -85,6 +85,7 @@ test('filters GET /bookings by room', async () => {
   const ids = async (query) => (await (await fetch(`${base}/bookings${query}`)).json()).map((item) => item.id);
   assert.deepEqual(await ids('?room=Filter%20Room'), [kept.id]);
   assert.deepEqual(await ids('?room=FILTER%20ROOM'), [kept.id]);
+  assert.deepEqual(await ids('?room=%20Filter%20Room%20'), [kept.id]);
   assert.deepEqual(await ids('?room=Filter%20Room&includeCancelled=true'), [kept.id, cancelled.id]);
   assert.deepEqual(await ids('?room=No%20Such%20Room'), []);
 

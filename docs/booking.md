@@ -12,6 +12,14 @@ npm start
 
 The server listens on 127.0.0.1 only and has no authentication.
 
+## Configuration
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `PORT` | `3000` | |
+| `TIMEZONE` | `Asia/Seoul` | IANA time zone used in the confirmation mail. Empty or whitespace-only means the default. An invalid name stops the server at startup with an error. |
+| `MAIL_FROM` | `meetups@example.com` | Sender of the confirmation mail. Empty or whitespace-only means the default. |
+
 ## API
 
 | Method | Path | Result |

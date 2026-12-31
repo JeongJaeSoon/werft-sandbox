@@ -112,3 +112,36 @@ test('answers 409 when the room name differs only in case', async () => {
   assert.equal((await post(body('case room'))).status, 409);
   assert.equal((await post(body('CASE ROOM'))).status, 409);
 });
+
+test('falls back to the defaults when the time zone and sender are empty', async () => {
+  for (const empty of ['', '   ', undefined]) {
+    const server = createApp({ timeZone: empty, from: empty });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/bookings`, {
+        method: 'POST',
+        body: JSON.stringify({
+          room: 'A',
+          title: 'Reading group',
+          start: '2027-03-24T14:00:00+09:00',
+          end: '2027-03-24T15:00:00+09:00',
+        }),
+      });
+      assert.equal(response.status, 201);
+      const { mail } = await response.json();
+      assert.equal(mail.from, 'meetups@example.com');
+      assert.equal(mail.text, 'Room A, 14:00-15:00 (Asia/Seoul)');
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test('trims the time zone and sender', () => {
+  assert.doesNotThrow(() => createApp({ timeZone: ' UTC ', from: ' a@example.com ' }));
+});
+
+test('refuses to start with an invalid time zone', () => {
+  assert.throws(() => createApp({ timeZone: 'Nope/Zone' }), /invalid time zone: "Nope\/Zone"/);
+});

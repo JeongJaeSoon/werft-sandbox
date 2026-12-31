@@ -26,5 +26,5 @@ npm run test:soak   # about two minutes of repeated booking and cancelling
 
 ## Documentation
 
-- [docs/booking.md](docs/booking.md): API reference (endpoints, validation rules, configuration).
+- [docs/booking.md](docs/booking.md): API reference (endpoints including creating, listing, updating and cancelling bookings, validation rules, configuration).
 - [AGENTS.md](AGENTS.md): layout, commands, behaviour rules and conventions for contributors and coding agents.

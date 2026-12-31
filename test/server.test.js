@@ -160,3 +160,81 @@ test('trims the time zone and sender', () => {
 test('refuses to start with an invalid time zone', () => {
   assert.throws(() => createApp({ timeZone: 'Nope/Zone' }), /invalid time zone: "Nope\/Zone"/);
 });
+
+const patch = (id, body) => fetch(`${base}/bookings/${id}`, { method: 'PATCH', body });
+
+async function book(extra = {}) {
+  const created = await post(JSON.stringify({
+    room: 'P',
+    title: 'Patch me',
+    start: '2027-05-01T10:00:00+09:00',
+    end: '2027-05-01T11:00:00+09:00',
+    ...extra,
+  }));
+  return (await created.json()).booking;
+}
+
+test('PATCH updates a booking and renews the mail', async () => {
+  const booking = await book({ room: 'P1' });
+  const response = await patch(booking.id, JSON.stringify({ title: 'Renamed' }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.booking.title, 'Renamed');
+  assert.equal(body.booking.start, booking.start);
+  assert.match(body.mail.subject, /Renamed/);
+
+  const moved = await (await patch(booking.id, JSON.stringify({
+    room: 'P2', start: '2027-05-01T12:00:00+09:00', end: '2027-05-01T13:00:00+09:00',
+  }))).json();
+  assert.match(moved.mail.text, /Room P2, 12:00-13:00/);
+
+  const listed = await (await fetch(`${base}/bookings?room=p2`)).json();
+  assert.deepEqual(listed.map((item) => item.id), [booking.id]);
+});
+
+test('PATCH renews the mail when only the room case changes and gives null when nothing changes', async () => {
+  const booking = await book({ room: 'Q' });
+  const cased = await (await patch(booking.id, JSON.stringify({ room: 'q' }))).json();
+  assert.equal(cased.booking.room, 'q');
+  assert.match(cased.mail.text, /Room q,/);
+  const same = await patch(booking.id, JSON.stringify({ room: ' q ', title: 'Patch me' }));
+  assert.equal(same.status, 200);
+  assert.equal((await same.json()).mail, null);
+});
+
+test('PATCH answers 404, 409 and 400 with an error body', async () => {
+  const booking = await book({ room: 'R' });
+  const other = await book({ room: 'R', start: '2027-05-01T11:00:00+09:00', end: '2027-05-01T12:00:00+09:00' });
+
+  const unknown = await patch('missing', JSON.stringify({ title: 'X' }));
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(await unknown.json(), { error: 'booking not found' });
+
+  const conflict = await patch(booking.id, JSON.stringify({ end: '2027-05-01T11:30:00+09:00' }));
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: 'the room is already booked at that time' });
+
+  const order = await patch(booking.id, JSON.stringify({ start: '2027-05-01T11:00:00+09:00' }));
+  assert.equal(order.status, 400);
+  assert.deepEqual(await order.json(), { error: 'end must be after start' });
+
+  assert.equal((await patch(booking.id, '')).status, 400);
+  assert.equal((await patch(booking.id, 'not json')).status, 400);
+  assert.equal((await patch(booking.id, 'null')).status, 400);
+  assert.equal((await patch(booking.id, '{}')).status, 400);
+  assert.equal((await patch(booking.id, JSON.stringify({ status: 'cancelled' }))).status, 400);
+  assert.equal((await patch(booking.id, JSON.stringify({ start: '2027-02-30T10:00:00+09:00' }))).status, 400);
+  assert.equal((await patch(booking.id, 'x'.repeat(20_000))).status, 413);
+
+  await fetch(`${base}/bookings/${other.id}`, { method: 'DELETE' });
+  const cancelled = await patch(other.id, JSON.stringify({ title: 'X' }));
+  assert.equal(cancelled.status, 409);
+  assert.deepEqual(await cancelled.json(), { error: 'a cancelled booking cannot be modified' });
+});
+
+test('POST still ignores unknown fields', async () => {
+  const response = await post(JSON.stringify({
+    room: 'S', title: 'T', start: '2027-06-01T10:00:00Z', end: '2027-06-01T11:00:00Z', extra: 1,
+  }));
+  assert.equal(response.status, 201);
+});

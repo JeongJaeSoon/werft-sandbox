@@ -26,6 +26,9 @@ function parseText(value, field) {
   return value.trim();
 }
 
+// Room names are compared case-insensitively, so "A" and "a" are the same room.
+const roomKey = (room) => room.toLowerCase();
+
 export function createStore() {
   const bookings = new Map();
 
@@ -44,7 +47,7 @@ export function createStore() {
         throw new BookingError(400, 'end must be after start');
       }
       for (const other of bookings.values()) {
-        if (other.status === 'confirmed' && other.room === booking.room && overlaps(booking, other)) {
+        if (other.status === 'confirmed' && roomKey(other.room) === roomKey(booking.room) && overlaps(booking, other)) {
           throw new BookingError(409, 'the room is already booked at that time');
         }
       }

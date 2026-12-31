@@ -26,6 +26,7 @@ curl -X POST http://127.0.0.1:3000/bookings \
 ```
 
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.
+A cancelled booking is not deleted: it stays in the `GET /bookings` list with `status` set to `cancelled`, and its time slot becomes free again.
 
 ## Test
 

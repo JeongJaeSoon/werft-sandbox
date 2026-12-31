@@ -34,10 +34,13 @@ export function createApp({
   timeZone = 'Asia/Seoul',
 } = {}) {
   async function route(request) {
-    const { pathname } = new URL(request.url, 'http://localhost');
+    const { pathname, searchParams } = new URL(request.url, 'http://localhost');
     if (pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return [200, { ok: true }];
     if (pathname === '/bookings') {
-      if (request.method === 'GET') return [200, store.list().map(toJson)];
+      if (request.method === 'GET') {
+        const includeCancelled = searchParams.get('includeCancelled') === 'true';
+        return [200, store.list({ includeCancelled }).map(toJson)];
+      }
       if (request.method === 'POST') {
         const booking = store.create(await readJson(request));
         const mail = confirmationMail(booking, { from, timeZone });

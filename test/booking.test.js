@@ -347,3 +347,28 @@ test('update accepts a leap day', () => {
   const result = store.update(created.id, { start: '2028-02-29T10:00:00Z', end: '2028-02-29T11:00:00Z' });
   assert.equal(result.booking.start, Date.parse('2028-02-29T10:00:00Z'));
 });
+
+test('update with title, room and time together keeps every value when it conflicts', () => {
+  const store = createStore();
+  const created = store.create(slot('10:00', '11:00', { room: 'A', title: 'Original title' }));
+  const blocker = store.create(slot('13:00', '14:00', { room: 'B', title: 'Blocker' }));
+  const createdBefore = structuredClone(store.get(created.id));
+  const blockerBefore = structuredClone(store.get(blocker.id));
+
+  assert.throws(
+    () => store.update(created.id, {
+      title: 'New title',
+      room: ' b ',
+      start: '2027-03-10T13:30:00+09:00',
+      end: '2027-03-10T14:30:00+09:00',
+    }),
+    { status: 409 },
+  );
+
+  assert.deepEqual(store.get(created.id), createdBefore);
+  assert.deepEqual(store.get(blocker.id), blockerBefore);
+  assert.deepEqual(store.list().map((item) => item.id).sort(), [created.id, blocker.id].sort());
+  // The rejected change must not have taken the new time slot in room A or B either.
+  assert.equal(store.list({ room: 'A' }).length, 1);
+  assert.equal(store.list({ room: 'B' }).length, 1);
+});

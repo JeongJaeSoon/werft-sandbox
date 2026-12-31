@@ -261,3 +261,24 @@ test('GET /bookings/:id answers 404 for an unknown id', async () => {
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: 'booking not found' });
 });
+
+test('PATCH with title, room and time together keeps the booking intact when it conflicts', async () => {
+  const booking = await book({ room: 'S1', title: 'Original title' });
+  const blocker = await book({
+    room: 'S2', title: 'Blocker', start: '2027-05-01T13:00:00+09:00', end: '2027-05-01T14:00:00+09:00',
+  });
+  const bookingBefore = structuredClone(booking);
+  const blockerBefore = structuredClone(blocker);
+
+  const response = await patch(booking.id, JSON.stringify({
+    title: 'New title', room: ' s2 ', start: '2027-05-01T13:30:00+09:00', end: '2027-05-01T14:30:00+09:00',
+  }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: 'the room is already booked at that time' });
+
+  const listed = await (await fetch(`${base}/bookings?includeCancelled=true`)).json();
+  assert.deepEqual(listed.find((item) => item.id === booking.id), bookingBefore);
+  assert.deepEqual(listed.find((item) => item.id === blocker.id), blockerBefore);
+  const inOriginalRoom = await (await fetch(`${base}/bookings?room=s1`)).json();
+  assert.deepEqual(inOriginalRoom.map((item) => item.id), [booking.id]);
+});

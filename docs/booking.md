@@ -17,13 +17,17 @@ The server listens on 127.0.0.1 only and has no authentication.
 | Method | Path | Result |
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
-| `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. |
+| `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
 
 ```sh
 curl -X POST http://127.0.0.1:3000/bookings \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00"}'
 ```
+
+Room names are compared case-insensitively and without surrounding spaces, so `A`, `a` and ` a ` are the same room: booking `a` while `A` is taken at that time gives `409`. A booking keeps the room name as it was written when it was created.
+
+`GET /bookings?room=A` lists only that room's bookings, matching the name the same way (`room=a` finds the same bookings). It combines with `includeCancelled=true`. An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
 
 Times need an explicit offset. A booking may start exactly when another one in the same room ends.
 

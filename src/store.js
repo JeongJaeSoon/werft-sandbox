@@ -26,6 +26,10 @@ function parseText(value, field) {
   return value.trim();
 }
 
+// Room names are compared case-insensitively, so "A" and "a" are the same room.
+// The stored name keeps the case it was booked with.
+const roomKey = (room) => room.trim().toLowerCase();
+
 export function createStore() {
   const bookings = new Map();
 
@@ -44,7 +48,7 @@ export function createStore() {
         throw new BookingError(400, 'end must be after start');
       }
       for (const other of bookings.values()) {
-        if (other.status === 'confirmed' && other.room === booking.room && overlaps(booking, other)) {
+        if (other.status === 'confirmed' && roomKey(other.room) === roomKey(booking.room) && overlaps(booking, other)) {
           throw new BookingError(409, 'the room is already booked at that time');
         }
       }
@@ -64,9 +68,11 @@ export function createStore() {
       return booking && { ...booking };
     },
 
-    list({ includeCancelled = false } = {}) {
+    list({ includeCancelled = false, room } = {}) {
+      const key = room === undefined ? undefined : roomKey(room);
       return [...bookings.values()]
         .filter((booking) => includeCancelled || booking.status === 'confirmed')
+        .filter((booking) => key === undefined || roomKey(booking.room) === key)
         .map((booking) => ({ ...booking }));
     },
   };

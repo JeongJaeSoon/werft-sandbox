@@ -35,24 +35,139 @@ async function round(stats) {
     return json;
   }
 
+  // What the server should hold: id -> { room, title, start, end, status }.
+  const model = new Map();
+  const view = (booking) => ({
+    room: booking.room,
+    title: booking.title,
+    start: booking.start,
+    end: booking.end,
+    status: booking.status,
+  });
+  const key = (room) => room.trim().toLowerCase();
+
+  async function create(input) {
+    const { booking } = await call('POST', '/bookings', input, 201);
+    model.set(booking.id, view(booking));
+    return booking;
+  }
+
+  async function cancel(id) {
+    await call('DELETE', `/bookings/${id}`, undefined, 200);
+    model.get(id).status = 'cancelled';
+  }
+
+  // Compares the server with the model and checks that confirmed bookings of a room never overlap.
+  async function checkState() {
+    const listed = await call('GET', '/bookings?includeCancelled=true', undefined, 200);
+    assert.deepEqual(
+      Object.fromEntries(listed.map((item) => [item.id, view(item)])),
+      Object.fromEntries(model),
+    );
+    const confirmed = listed.filter((item) => item.status === 'confirmed');
+    const only = await call('GET', '/bookings', undefined, 200);
+    assert.deepEqual(only.map((item) => item.id).sort(), confirmed.map((item) => item.id).sort());
+    for (const [index, one] of confirmed.entries()) {
+      for (const other of confirmed.slice(index + 1)) {
+        if (key(one.room) !== key(other.room)) continue;
+        assert.ok(
+          Date.parse(one.end) <= Date.parse(other.start) || Date.parse(other.end) <= Date.parse(one.start),
+          `overlap in room ${one.room}: ${one.id} and ${other.id}`,
+        );
+      }
+    }
+  }
+
+  // Successful updates change the model; failed ones must leave the server as it was.
+  async function patch(id, body, expected) {
+    const json = await call('PATCH', `/bookings/${id}`, body, expected);
+    if (expected === 200) model.set(id, view(json.booking));
+    else await checkState();
+    return json;
+  }
+
   try {
-    const active = new Set();
+    const ids = new Map(); // `${room}:${index}` -> booking id
     for (const room of ROOMS) {
       for (let index = 0; index < SLOTS; index += 1) {
-        const { booking } = await call('POST', '/bookings', slot(room, index), 201);
+        let booking = await create(slot(room, index));
         await call('POST', '/bookings', slot(room, index, HOUR / 2), 409);
         if (index % 2 === 0) {
-          await call('DELETE', `/bookings/${booking.id}`, undefined, 200);
-          const again = await call('POST', '/bookings', slot(room, index), 201);
-          active.add(again.booking.id);
-        } else {
-          active.add(booking.id);
+          await cancel(booking.id);
+          booking = await create(slot(room, index));
+        }
+        ids.set(`${room}:${index}`, booking.id);
+      }
+    }
+    await checkState();
+
+    // Updates, mixed with more creating and cancelling. Every case works on its own booking
+    // or on a neighbour that no other case has touched yet.
+    for (const [roomNumber, room] of ROOMS.entries()) {
+      const otherRoom = ROOMS[(roomNumber + 1) % ROOMS.length];
+      for (let index = 0; index < SLOTS; index += 1) {
+        const id = ids.get(`${room}:${index}`);
+        const here = slot(room, index);
+        switch (index % 5) {
+          case 0: {
+            // Title change renews the mail; the same title changes nothing.
+            const changed = await patch(id, { title: `Renamed ${index}` }, 200);
+            assert.ok(changed.mail, 'a changed title renews the mail');
+            const same = await patch(id, { title: `  Renamed ${index} ` }, 200);
+            assert.equal(same.mail, null);
+            // Rejected updates leave the booking as it was.
+            await patch(id, {}, 400);
+            await patch(id, { status: 'cancelled' }, 400);
+            await patch(id, { title: '   ' }, 400);
+            await patch(id, { end: '2000-01-01T00:00:00Z' }, 400);
+            await patch(id, { start: '2027-02-29T10:00:00Z' }, 400);
+            await patch('no-such-booking', { title: 'x' }, 404);
+            break;
+          }
+          case 1: {
+            // A booking may overlap its own previous time, but not its neighbour.
+            const longer = new Date(Date.parse(here.end) + HOUR / 2).toISOString();
+            await patch(id, { end: longer }, 200);
+            const tooLong = new Date(Date.parse(here.end) + 1.5 * HOUR).toISOString();
+            await patch(id, { end: tooLong }, 409);
+            break;
+          }
+          case 2: {
+            // A case-only change of the room counts as a change; spaces around it do not.
+            const lower = await patch(id, { room: room.toLowerCase() }, 200);
+            assert.ok(lower.mail);
+            const padded = await patch(id, { room: ` ${room.toLowerCase()} ` }, 200);
+            assert.equal(padded.mail, null);
+            break;
+          }
+          case 3: {
+            // Moving onto a taken slot of another room is refused, whatever the case or spaces.
+            const taken = slot(otherRoom, index);
+            await patch(id, { room: ` ${otherRoom.toLowerCase()} `, start: taken.start, end: taken.end }, 409);
+            // Moving to a free time works and frees the old slot for a new booking.
+            const free = slot(room, 100 + index);
+            const moved = await patch(id, { start: free.start, end: free.end }, 200);
+            assert.ok(moved.mail);
+            await create(here);
+            await call('POST', '/bookings', here, 409);
+            break;
+          }
+          default: {
+            // A cancelled booking cannot be changed, and its time no longer blocks anyone.
+            await cancel(id);
+            await patch(id, { title: 'Too late' }, 409);
+            await patch(id, { room: otherRoom, start: here.start, end: here.end }, 409);
+            const next = ids.get(`${room}:${index + 1}`);
+            if (next !== undefined) {
+              const earlier = new Date(Date.parse(here.start) + HOUR / 2).toISOString();
+              const nextSlot = slot(room, index + 1);
+              await patch(next, { start: earlier, end: nextSlot.end }, 200);
+            }
+          }
         }
       }
     }
-    const listed = await call('GET', '/bookings', undefined, 200);
-    const confirmed = listed.filter((item) => item.status === 'confirmed').map((item) => item.id);
-    assert.deepEqual(confirmed.sort(), [...active].sort());
+    await checkState();
   } finally {
     app.closeAllConnections();
     app.close();

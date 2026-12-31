@@ -69,3 +69,46 @@ test('hides cancelled bookings unless includeCancelled=true', async () => {
   assert.ok(!(await ids('?includeCancelled=1')).includes(booking.id));
   assert.ok((await ids('?includeCancelled=true')).includes(booking.id));
 });
+
+test('filters GET /bookings by room', async () => {
+  const book = async (room, day) => (await (await post(JSON.stringify({
+    room,
+    title: 'Filter',
+    start: `2027-05-${day}T14:00:00+09:00`,
+    end: `2027-05-${day}T15:00:00+09:00`,
+  }))).json()).booking;
+  const kept = await book('Filter Room', '01');
+  const cancelled = await book('filter room', '02');
+  await book('Other Room', '03');
+  await fetch(`${base}/bookings/${cancelled.id}`, { method: 'DELETE' });
+
+  const ids = async (query) => (await (await fetch(`${base}/bookings${query}`)).json()).map((item) => item.id);
+  assert.deepEqual(await ids('?room=Filter%20Room'), [kept.id]);
+  assert.deepEqual(await ids('?room=FILTER%20ROOM'), [kept.id]);
+  assert.deepEqual(await ids('?room=%20Filter%20Room%20'), [kept.id]);
+  assert.deepEqual(await ids('?room=Filter%20Room&includeCancelled=true'), [kept.id, cancelled.id]);
+  assert.deepEqual(await ids('?room=No%20Such%20Room'), []);
+
+  const listed = await (await fetch(`${base}/bookings?room=filter%20room`)).json();
+  assert.equal(listed[0].room, 'Filter Room');
+});
+
+test('rejects an empty or repeated room filter with 400', async () => {
+  for (const query of ['?room=', '?room=%20', '?room=A&room=B']) {
+    const response = await fetch(`${base}/bookings${query}`);
+    assert.equal(response.status, 400, query);
+    assert.match((await response.json()).error, /room/);
+  }
+});
+
+test('answers 409 when the room name differs only in case', async () => {
+  const body = (room) => JSON.stringify({
+    room,
+    title: 'Case',
+    start: '2027-06-01T14:00:00+09:00',
+    end: '2027-06-01T15:00:00+09:00',
+  });
+  assert.equal((await post(body('Case Room'))).status, 201);
+  assert.equal((await post(body('case room'))).status, 409);
+  assert.equal((await post(body('CASE ROOM'))).status, 409);
+});

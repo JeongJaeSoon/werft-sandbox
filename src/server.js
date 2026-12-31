@@ -39,7 +39,10 @@ export function createApp({
     if (pathname === '/bookings') {
       if (request.method === 'GET') {
         const includeCancelled = searchParams.get('includeCancelled') === 'true';
-        return [200, store.list({ includeCancelled }).map(toJson)];
+        const rooms = searchParams.getAll('room');
+        if (rooms.length > 1) throw new BookingError(400, 'room may be given only once');
+        if (rooms.length === 1 && rooms[0].trim() === '') throw new BookingError(400, 'room must not be empty');
+        return [200, store.list({ includeCancelled, room: rooms[0] }).map(toJson)];
       }
       if (request.method === 'POST') {
         const booking = store.create(await readJson(request));

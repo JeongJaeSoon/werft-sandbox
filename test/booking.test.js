@@ -97,6 +97,64 @@ test('list hides cancelled bookings unless asked', () => {
   assert.deepEqual(store.list({ includeCancelled: true }).map((item) => item.id), [kept.id, dropped.id]);
 });
 
+test('treats room names that differ only in case or spaces as the same room, in both directions', () => {
+  const store = createStore();
+  store.create(slot('14:00', '15:00', { room: 'a' }));
+  assert.throws(() => store.create(slot('14:30', '15:30', { room: 'A' })), { status: 409 });
+  assert.throws(() => store.create(slot('14:30', '15:30', { room: ' a ' })), { status: 409 });
+  assert.equal(store.create(slot('15:00', '16:00', { room: 'A' })).status, 'confirmed');
+
+  const reverse = createStore();
+  reverse.create(slot('14:00', '15:00', { room: 'A' }));
+  assert.throws(() => reverse.create(slot('14:30', '15:30', { room: 'a' })), { status: 409 });
+});
+
+test('keeps the original case of the room name', () => {
+  const store = createStore();
+  assert.equal(store.create(slot('14:00', '15:00', { room: 'Big Room' })).room, 'Big Room');
+  assert.equal(store.list({ room: 'big room' })[0].room, 'Big Room');
+});
+
+test('allows rebooking a cancelled slot under a room name with different case', () => {
+  const store = createStore();
+  const first = store.create(slot('14:00', '15:00', { room: 'A' }));
+  store.cancel(first.id);
+  assert.equal(store.create(slot('14:00', '15:00', { room: 'a' })).status, 'confirmed');
+});
+
+test('list filters by room, ignoring case and surrounding spaces', () => {
+  const store = createStore();
+  const a = store.create(slot('14:00', '15:00', { room: 'A' }));
+  store.create(slot('14:00', '15:00', { room: 'B' }));
+  for (const room of ['A', 'a', ' a ']) {
+    assert.deepEqual(store.list({ room }).map((item) => item.id), [a.id]);
+  }
+});
+
+test('list for an unknown room is empty', () => {
+  const store = createStore();
+  store.create(slot('14:00', '15:00'));
+  assert.deepEqual(store.list({ room: 'Nope' }), []);
+});
+
+test('list combines the room filter with includeCancelled', () => {
+  const store = createStore();
+  const kept = store.create(slot('14:00', '15:00', { room: 'A' }));
+  const dropped = store.create(slot('16:00', '17:00', { room: 'A' }));
+  const other = store.create(slot('14:00', '15:00', { room: 'B' }));
+  store.cancel(dropped.id);
+  store.cancel(other.id);
+  assert.deepEqual(store.list({ room: 'a' }).map((item) => item.id), [kept.id]);
+  assert.deepEqual(store.list({ room: 'a', includeCancelled: true }).map((item) => item.id), [kept.id, dropped.id]);
+});
+
+test('list with a room filter returns copies', () => {
+  const store = createStore();
+  const created = store.create(slot('14:00', '15:00'));
+  store.list({ room: 'A' })[0].status = 'cancelled';
+  assert.equal(store.get(created.id).status, 'confirmed');
+});
+
 test('rejects a one-minute overlap with a single 10-11 booking', () => {
   const store = createStore();
   store.create(slot('10:00', '11:00'));

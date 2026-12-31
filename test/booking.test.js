@@ -96,3 +96,10 @@ test('list hides cancelled bookings unless asked', () => {
   assert.deepEqual(store.list({ includeCancelled: false }).map((item) => item.id), [kept.id]);
   assert.deepEqual(store.list({ includeCancelled: true }).map((item) => item.id), [kept.id, dropped.id]);
 });
+
+test('rejects a one-minute overlap with a single 10-11 booking', () => {
+  const store = createStore();
+  store.create(slot('10:00', '11:00'));
+  assert.throws(() => store.create(slot('10:59', '11:30')), { status: 409 });
+  assert.equal(store.list().length, 1);
+});

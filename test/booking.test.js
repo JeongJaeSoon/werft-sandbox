@@ -161,3 +161,49 @@ test('rejects a one-minute overlap with a single 10-11 booking', () => {
   assert.throws(() => store.create(slot('10:59', '11:30')), { status: 409 });
   assert.equal(store.list().length, 1);
 });
+
+test('rejects dates and times that do not exist', () => {
+  const store = createStore();
+  const bad = [
+    '2027-00-10T14:00:00+09:00', // month 0
+    '2027-13-10T14:00:00+09:00', // month 13
+    '2027-01-00T14:00:00+09:00', // day 0
+    '2027-01-32T14:00:00+09:00',
+    '2027-04-31T14:00:00+09:00', // April has 30 days
+    '2027-02-29T14:00:00+09:00', // 2027 is not a leap year
+    '2027-02-30T14:00:00+09:00',
+    '2100-02-29T14:00:00+09:00', // divisible by 100, not by 400
+    '2027-03-10T24:00:00+09:00',
+    '2027-03-10T24:00+09:00',
+    '2027-03-10T25:00:00+09:00',
+    '2027-03-10T14:60:00+09:00',
+    '2027-03-10T14:00:60+09:00',
+    '2027-03-10T14:00:00+24:00',
+    '2027-03-10T14:00:00+09:60',
+    '2027-03-10T14:00:00-99:00',
+  ];
+  for (const start of bad) {
+    assert.throws(() => store.create({ ...slot('14:00', '15:00'), start, end: '2030-01-01T00:00:00Z' }), { status: 400 }, start);
+    assert.throws(() => store.create({ ...slot('14:00', '15:00'), start: '2026-01-01T00:00:00Z', end: start }), { status: 400 }, start);
+  }
+  assert.equal(store.list().length, 0);
+});
+
+test('accepts valid edge dates, times and offsets', () => {
+  const cases = [
+    ['2028-02-29T10:00:00+09:00', '2028-02-29T11:00:00+09:00'], // leap year
+    ['2000-02-29T10:00:00Z', '2000-02-29T11:00:00Z'], // divisible by 400
+    ['2027-12-31T23:00:00Z', '2027-12-31T23:59:59Z'],
+    ['2027-03-10T00:00:00Z', '2027-03-10T23:59:59Z'],
+    ['2027-03-10T23:59:58.5Z', '2027-03-10T23:59:59.999Z'], // fractional seconds
+    ['2027-03-10T10:00+09:00', '2027-03-10T11:00+09:00'], // no seconds
+    ['2027-04-30T10:00:00+23:59', '2027-04-30T11:00:00+23:59'], // widest offset the check allows
+    ['2027-03-10T10:00:00-05:30', '2027-03-10T11:00:00-05:30'],
+  ];
+  for (const [start, end] of cases) {
+    const store = createStore();
+    const booking = store.create({ ...slot('14:00', '15:00'), start, end });
+    assert.equal(booking.start, Date.parse(start), start);
+    assert.equal(booking.end, Date.parse(end), end);
+  }
+});

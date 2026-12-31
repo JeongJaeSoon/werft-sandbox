@@ -37,7 +37,7 @@ Room names are compared case-insensitively and without surrounding spaces, so `A
 
 `GET /bookings?room=A` lists only that room's bookings, matching the name the same way (`room=a` finds the same bookings). It combines with `includeCancelled=true`. An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
 
-Times need an explicit offset. A booking may start exactly when another one in the same room ends.
+Times need an explicit offset (`Z` or `+hh:mm` / `-hh:mm`). The date and time must exist: month 1-12, a day that is in that month (`2028-02-29` is fine, `2027-02-29` is not), hour 0-23, minute and second 0-59, and an offset with hours 0-23 and minutes 0-59. Seconds are optional and may have a fraction. `24:00`, `2027-02-30` and `+24:00` are rejected with `400` (`start`/`end` must be an ISO 8601 time with an offset). A booking may start exactly when another one in the same room ends.
 
 ## Test
 

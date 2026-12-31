@@ -41,6 +41,21 @@ test('answers bad requests with an error', async () => {
   assert.equal((await fetch(`${base}/nothing`)).status, 404);
 });
 
+test('answers 400 for nonexistent dates and 24:00', async () => {
+  for (const start of ['2027-02-30T10:00:00Z', '2027-03-10T24:00:00Z']) {
+    const response = await post(JSON.stringify({
+      room: 'Invalid-time',
+      title: 'Bad time',
+      start,
+      end: '2027-12-31T00:00:00Z',
+    }));
+    assert.equal(response.status, 400, start);
+    assert.match((await response.json()).error, /ISO 8601/);
+  }
+  const listed = await (await fetch(`${base}/bookings?room=Invalid-time`)).json();
+  assert.deepEqual(listed, []);
+});
+
 test('reports health', async () => {
   const response = await fetch(`${base}/health`);
   assert.equal(response.status, 200);

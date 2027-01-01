@@ -238,3 +238,26 @@ test('POST still ignores unknown fields', async () => {
   }));
   assert.equal(response.status, 201);
 });
+
+test('GET /bookings/:id returns one booking', async () => {
+  const booking = await book({ room: 'G1' });
+  const response = await fetch(`${base}/bookings/${booking.id}`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), booking);
+});
+
+test('GET /bookings/:id still returns a cancelled booking with its status', async () => {
+  const booking = await book({ room: 'G2' });
+  await fetch(`${base}/bookings/${booking.id}`, { method: 'DELETE' });
+  const response = await fetch(`${base}/bookings/${booking.id}`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.id, booking.id);
+  assert.equal(body.status, 'cancelled');
+});
+
+test('GET /bookings/:id answers 404 for an unknown id', async () => {
+  const response = await fetch(`${base}/bookings/does-not-exist`);
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: 'booking not found' });
+});

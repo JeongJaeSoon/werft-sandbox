@@ -10,6 +10,8 @@ Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to 
 
 No build step is needed.
 
+The server has no runtime dependencies.
+
 ## Quick start
 
 You need two terminals: one keeps the server running, the other sends the requests.

@@ -2,7 +2,7 @@
 
 A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication.
 
-The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=f34bbdf1-a8ca-4e42-ac83-f22b0120dc03` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples show answers as they came back from a running server; ids and `createdAt` differ on every run.
+The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
 
 ## Configuration
 
@@ -32,13 +32,13 @@ Any other path or method gives `404` with `{"error":"not found"}`.
 
 ```json
 {
-  "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
+  "id": "3492cf4f-a6b6-478b-8c36-742988872456",
   "room": "A",
   "title": "Reading group",
   "start": "2027-03-24T10:00:00.000Z",
   "end": "2027-03-24T12:00:00.000Z",
   "status": "confirmed",
-  "createdAt": "2027-01-01T03:25:07.198Z"
+  "createdAt": "2027-01-01T04:32:56.562Z"
 }
 ```
 
@@ -62,13 +62,13 @@ The answer is `201` with the booking and the confirmation mail. In the booking, 
 ```json
 {
   "booking": {
-    "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
+    "id": "3492cf4f-a6b6-478b-8c36-742988872456",
     "room": "A",
     "title": "Reading group",
     "start": "2027-03-24T10:00:00.000Z",
     "end": "2027-03-24T12:00:00.000Z",
     "status": "confirmed",
-    "createdAt": "2027-01-01T03:25:07.198Z"
+    "createdAt": "2027-01-01T04:32:56.562Z"
   },
   "mail": {
     "from": "meetups@example.com",
@@ -138,13 +138,13 @@ curl -X PATCH http://127.0.0.1:3000/bookings/$ID -H 'Content-Type: application/j
 ```json
 {
   "booking": {
-    "id": "dcc32208-33cb-44f7-a748-769f2d556a9e",
+    "id": "3492cf4f-a6b6-478b-8c36-742988872456",
     "room": "A",
     "title": "Reading group (moved)",
     "start": "2027-03-24T11:00:00.000Z",
     "end": "2027-03-24T13:00:00.000Z",
     "status": "confirmed",
-    "createdAt": "2027-01-01T03:25:18.963Z"
+    "createdAt": "2027-01-01T04:32:56.562Z"
   },
   "mail": {
     "from": "meetups@example.com",
@@ -171,13 +171,13 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
 
 ```json
 {
-  "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
+  "id": "3492cf4f-a6b6-478b-8c36-742988872456",
   "room": "A",
-  "title": "Reading group",
-  "start": "2027-03-24T10:00:00.000Z",
-  "end": "2027-03-24T12:00:00.000Z",
+  "title": "Reading group (moved)",
+  "start": "2027-03-24T11:00:00.000Z",
+  "end": "2027-03-24T13:00:00.000Z",
   "status": "cancelled",
-  "createdAt": "2027-01-01T03:25:07.198Z"
+  "createdAt": "2027-01-01T04:32:56.562Z"
 }
 ```
 

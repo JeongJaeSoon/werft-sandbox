@@ -39,13 +39,13 @@ curl -X POST http://127.0.0.1:3000/bookings \
 ```json
 {
   "booking": {
-    "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
+    "id": "3492cf4f-a6b6-478b-8c36-742988872456",
     "room": "A",
     "title": "Reading group",
     "start": "2027-03-24T10:00:00.000Z",
     "end": "2027-03-24T12:00:00.000Z",
     "status": "confirmed",
-    "createdAt": "2027-01-01T03:25:07.198Z"
+    "createdAt": "2027-01-01T04:32:56.562Z"
   },
   "mail": {
     "from": "meetups@example.com",
@@ -65,7 +65,7 @@ The mail is only built, never sent.
 Copy the `id` from your own answer into a shell variable (the value below is the one from the example), then use it to read and cancel the booking:
 
 ```sh
-ID=f34bbdf1-a8ca-4e42-ac83-f22b0120dc03
+ID=3492cf4f-a6b6-478b-8c36-742988872456
 curl http://127.0.0.1:3000/bookings          # list the active bookings
 curl http://127.0.0.1:3000/bookings/$ID      # read one booking
 curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it

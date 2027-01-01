@@ -73,7 +73,7 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 
 Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
 
-If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV download, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`, `DATA_FILE`) are described in [docs/booking.md](docs/booking.md).
+If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV and calendar (`.ics`) downloads, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`, `DATA_FILE`) are described in [docs/booking.md](docs/booking.md).
 
 ## Keeping bookings across restarts
 

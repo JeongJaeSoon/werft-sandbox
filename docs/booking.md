@@ -2,7 +2,7 @@
 
 A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). By default bookings are kept in memory and are lost on restart; set `DATA_FILE` to keep them in a file (see [Configuration](#configuration)). The server listens on 127.0.0.1 only and has no authentication.
 
-The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
+The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`) too, with three exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), `GET /bookings.ics` and `GET /bookings/:id.ics` answer with an iCalendar file (`text/calendar`, see [Calendar download](#calendar-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` or `/bookings.ics` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
 
 ## Configuration
 
@@ -35,7 +35,9 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only and `?from=...&to=...` to list a time range (see below). Sorted by start time. |
 | `GET` | `/bookings.csv` | Downloads the same list as a CSV file, with the same query parameters and order (see below). |
+| `GET` | `/bookings.ics` | Downloads the same list as an iCalendar file for calendar apps, with the same query parameters and order (see [Calendar download](#calendar-download)). |
 | `GET` | `/bookings/:id` | Returns one booking, cancelled ones included (see below). `404` if the id is unknown. |
+| `GET` | `/bookings/:id.ics` | Downloads one booking as an iCalendar file, cancelled ones included (see [Calendar download](#calendar-download)). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking (see below). |
 
@@ -148,6 +150,23 @@ curl -OJ "http://127.0.0.1:3000/bookings.csv?room=A&includeCancelled=true"
 - A field that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so that a spreadsheet shows it as text instead of running it as a formula. For example the title `=SUM(A1)` is written as `'=SUM(A1)`.
 - The body is UTF-8 without a byte order mark. In Excel, open the file with the UTF-8 import (Data > From Text/CSV) instead of double-clicking it, or Korean text may look garbled.
 - Headers: `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="bookings.csv"`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The file name is fixed.
+- Only `GET` is supported; other methods give `404`.
+
+## Calendar download
+
+`GET /bookings.ics` returns the same bookings as `GET /bookings.csv`, as an iCalendar (RFC 5545) file that calendar apps can import. It takes the same query parameters and checks them the same way: `includeCancelled=true`, `room=<name>`, `from` and `to`, with the same rules. An invalid query is a `400` with a JSON body. `GET /bookings/:id.ics` returns one booking as a calendar file, cancelled ones included, like `GET /bookings/:id`. An unknown id is `404` with `{"error":"booking not found"}` as JSON.
+
+```sh
+curl -OJ "http://127.0.0.1:3000/bookings.ics?room=A"
+curl -OJ "http://127.0.0.1:3000/bookings/$ID.ics"
+```
+
+- The file is one `VCALENDAR` with one `VEVENT` per booking, in the same order as the list. No bookings gives a calendar with no events.
+- Each event has `UID:<id>@study-meetup-booking.invalid`, `DTSTART` and `DTEND` in UTC (for example `DTSTART:20270324T100000Z`; `TIMEZONE` does not apply), `SUMMARY` (the title), `LOCATION` (the room) and `STATUS:CONFIRMED`, or `STATUS:CANCELLED` for a cancelled booking.
+- `DTSTAMP` is the booking's `createdAt`, and `SEQUENCE` is not sent. The booking keeps no update time, so **a change made with `PATCH` is not picked up by a calendar app that already has the event**: it keeps the old times. To see the change, import the file again and replace the event, or delete the event and import it again.
+- Cancelling: a new download leaves cancelled bookings out by default. To send a cancelled booking as `STATUS:CANCELLED`, use `includeCancelled=true`. Calendar apps that already hold an event do not always remove it when a later file leaves it out, so check the cancellation in the app.
+- Text is escaped as RFC 5545 requires: a backslash, semicolon or comma in a title or room gets a backslash in front (`\\`, `\;`, `\,`). Control characters cannot occur, because `POST` and `PATCH` refuse them. Lines longer than 75 octets are folded: the line continues on the next line after a line break and one space, and a folded line never breaks inside a UTF-8 character, so Korean text and emoji stay whole.
+- Headers: `Content-Type: text/calendar; charset=utf-8`, `Content-Disposition: attachment; filename="bookings.ics"` (`filename="booking.ics"` for one booking), `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The file names are fixed.
 - Only `GET` is supported; other methods give `404`.
 
 ## Reading one booking

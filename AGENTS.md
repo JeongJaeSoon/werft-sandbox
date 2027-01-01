@@ -21,6 +21,7 @@ See [README.md](README.md) for an overview and [docs/booking.md](docs/booking.md
 | `test/` | Unit and API tests (`node --test`). |
 | `soak/` | Long-running repeated booking and cancelling test. |
 | `docs/booking.md` | API behaviour reference. |
+| `tools/config-reader/` | Standalone script with its own `package.json`. CI runs `npm ci && npm test` there. |
 
 ## Commands
 

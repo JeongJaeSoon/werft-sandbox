@@ -2,7 +2,7 @@
 
 A small HTTP API for booking rooms for study meetups, also used as a sandbox repository for testing GitHub integration (clone, approved push, pull requests).
 
-Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication.
+By default bookings are kept in memory and are lost on restart; set `DATA_FILE` to keep them in a JSON file (see below). The server listens on 127.0.0.1 only and has no authentication.
 
 ## Requirements
 
@@ -73,13 +73,18 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 
 Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
 
-If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV download, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`) are described in [docs/booking.md](docs/booking.md).
+If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV download, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`, `DATA_FILE`) are described in [docs/booking.md](docs/booking.md).
+
+## Keeping bookings across restarts
+
+Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist). Bookings are then loaded at startup and saved atomically after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
 
 ## Test
 
 ```sh
 npm test            # unit and API tests
 npm run test:soak   # about two minutes of repeated booking and cancelling
+SOAK_PERSIST=1 npm run test:soak   # the same, with a DATA_FILE and restarts
 ```
 
 ## Documentation

@@ -1,6 +1,6 @@
 # Study meetup booking: API reference
 
-A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication.
+A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). By default bookings are kept in memory and are lost on restart; set `DATA_FILE` to keep them in a file (see [Configuration](#configuration)). The server listens on 127.0.0.1 only and has no authentication.
 
 The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
 
@@ -8,13 +8,24 @@ The examples use the default address `http://127.0.0.1:3000`. Requests with a bo
 
 Settings are read once when the server starts, from the environment or from `.env` (see `.env.example`).
 
-On `SIGTERM` or `SIGINT` the server stops accepting connections, lets running requests finish and exits with code 0 (it prints `<signal> received, shutting down`). A request that is still running after 5 seconds, or a second signal, ends the process at once with code 1. Bookings are only in memory, so they are gone after any stop.
+On `SIGTERM` or `SIGINT` the server stops accepting connections, lets running requests finish and exits with code 0 (it prints `<signal> received, shutting down`). A request that is still running after 5 seconds, or a second signal, ends the process at once with code 1. Without `DATA_FILE` the bookings are only in memory, so they are gone after any stop. With `DATA_FILE` every change is already saved before it is answered, so a stop loses nothing.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `PORT` | `3000` | TCP port on 127.0.0.1. Unset, empty or whitespace-only means the default. Otherwise, after trimming surrounding spaces, only a decimal integer from 1 to 65535 is accepted; `0`, negative numbers, fractions, exponent (`1e3`) and hex (`0x10`) forms are rejected. An invalid value stops the server at startup with a one-line error and exit code 1. The startup line shows the address that is actually listening. |
 | `TIMEZONE` | `Asia/Seoul` | IANA time zone used in the confirmation mail. Empty or whitespace-only means the default. An invalid name stops the server at startup with an error. |
+| `DATA_FILE` | (unset) | Path of a JSON file that keeps the bookings across restarts. Unset, empty or whitespace-only means memory only, exactly as before. A relative path is resolved against the directory the server is started from. See [Persistence](#persistence). |
 | `MAIL_FROM` | `meetups@example.com` | Sender of the confirmation mail. Empty or whitespace-only means the default. Otherwise, after trimming, it must look like `name@domain`: no spaces, no control characters (such as line breaks) and no `<`, `>` or second `@`. An invalid value stops the server at startup with an error. |
+
+## Persistence
+
+With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from that file when the server starts and the whole list is written back after every successful `POST`, `PATCH` and `DELETE`.
+
+- **Format**: `{ "version": 1, "bookings": [ ... ] }`. Each booking has `id`, `room`, `title`, `start`, `end`, `status` and `createdAt`; times are epoch milliseconds. Do not edit the file by hand while the server runs.
+- **Atomic saves**: the data is written to a temporary file in the same directory (`.<name>.<pid>.<random>.tmp`), flushed with `fsync` and renamed over the file, all synchronously before the request is answered. A crash leaves the old or the new file, never half of one. A temporary file left by a crash may be deleted.
+- **Startup checks**: the server refuses to start (one-line error, exit code 1) when the parent directory does not exist or is not writable, when the path is a directory or another non-regular file, or when an existing file is invalid: 0 bytes (treated as corrupt, not as empty), not valid JSON, not an object with `version` `1` and a `bookings` array, a record with a missing, unknown or invalid field, a duplicate `id`, or two confirmed bookings that overlap in the same room (rooms compared case-insensitively). Nothing is repaired or overwritten. A file that does not exist yet is fine: it is created by the first change.
+- **Save failures**: when writing fails (for example a full disk), the change is undone in memory and the request answers `500` `internal error`. The cause is only in the server log, and no temporary file is left. The file keeps its previous content.
+- **Single process only**: there is no lock file. Run only one server per `DATA_FILE`; two processes would overwrite each other's changes.
 
 ## Endpoints
 
@@ -216,4 +227,4 @@ A failed request answers with a status code and a JSON object with a single `err
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, or the booking is cancelled | `the room is already booked at that time`, `a cancelled booking cannot be modified` |
 | `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |
-| `500` | Unexpected server error (the details are only in the server log) | `internal error` |
+| `500` | Unexpected server error, including a failed save when `DATA_FILE` is set (the details are only in the server log) | `internal error` |

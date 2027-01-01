@@ -4,7 +4,7 @@ Guidance for people and coding agents working in this repository.
 
 ## Project
 
-A small HTTP API for booking rooms for study meetups. Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication. Node 22.9 or newer is required (CI runs on Node 22 and 24); there are no dependencies to install.
+A small HTTP API for booking rooms for study meetups. Bookings are kept in memory and are lost on restart, unless `DATA_FILE` is set, which saves them to a JSON file. The server listens on 127.0.0.1 only and has no authentication. Node 22.9 or newer is required (CI runs on Node 22 and 24); there are no dependencies to install.
 
 See [README.md](README.md) for an overview and [docs/booking.md](docs/booking.md) for the API reference.
 
@@ -12,10 +12,11 @@ See [README.md](README.md) for an overview and [docs/booking.md](docs/booking.md
 
 | Path | Purpose |
 | --- | --- |
-| `src/main.js` | Entry point. Reads `PORT`, `MAIL_FROM` and `TIMEZONE` and starts the server. |
+| `src/main.js` | Entry point. Reads `PORT`, `MAIL_FROM`, `TIMEZONE` and `DATA_FILE` and starts the server. |
 | `src/csv.js` | CSV export for `GET /bookings.csv`: column order, quoting and formula neutralising. |
 | `src/server.js` | HTTP routing, request parsing, startup resolution of `MAIL_FROM` and `TIMEZONE`. |
-| `src/store.js` | In-memory booking store, input validation and `BookingError`. |
+| `src/store.js` | Booking store, input validation, validation of a loaded data file and `BookingError`. |
+| `src/storage.js` | `DATA_FILE` handling: startup path checks, loading and the atomic synchronous save. |
 | `src/overlap.js` | Interval overlap check. Intervals are half-open `[start, end)`. |
 | `src/text.js` | Control-character helpers shared by validation, mail and startup checks. |
 | `src/mail.js` | Builds the confirmation mail (nothing is actually sent). |
@@ -30,9 +31,10 @@ See [README.md](README.md) for an overview and [docs/booking.md](docs/booking.md
 npm start           # starts the server (reads .env if present)
 npm test            # unit and API tests
 npm run test:soak   # about two minutes of repeated booking and cancelling
+SOAK_PERSIST=1 npm run test:soak   # same, with a DATA_FILE and server restarts
 ```
 
-Run `npm test` before every pull request. Run `npm run test:soak` as well when a change touches `src/`. A documentation-only change may skip it; say so in the pull request.
+Run `npm test` before every pull request. Run `npm run test:soak` (and with `SOAK_PERSIST=1`) as well when a change touches `src/`. A documentation-only change may skip it; say so in the pull request.
 
 ## Behaviour rules
 
@@ -53,7 +55,8 @@ Keep code, tests and `docs/booking.md` in step: when behaviour changes, update a
   - An invalid `TIMEZONE` stops the server at startup with an error, so a bad setting never fails in the middle of a `POST` after the booking was stored.
 - **HTTP contract**: any other path or method is `404` `not found`; do not add `405` (it is documented as `404`). A request target that `new URL` cannot parse is `400` `invalid request URL`. Every JSON answer carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` (`JSON_HEADERS`). A `Content-Length` over 10 000 bytes is refused with `413` before the body is read; the streaming check in `readJson` stays as well.
 - **Shutdown**: `src/main.js` handles `SIGTERM` and `SIGINT` by closing the server, waiting for running requests (at most 5 seconds) and exiting `0`; a second signal or the timeout exits `1`.
-- **Errors** are `BookingError` with an HTTP status (`400`, `404`, `409`, `413`). Anything else is logged and returned as `500 internal error`.
+- **Persistence**: `DATA_FILE` (unset, empty or whitespace-only means memory only, and that path must stay unchanged) is read once in `src/main.js` and passed to `createStore({ dataFile })`. Startup refuses a missing or unwritable directory, a non-regular path, and a file that is 0 bytes, not valid JSON, not `{ version: 1, bookings: [...] }`, has an invalid or duplicate record, or holds overlapping confirmed bookings; it never repairs or overwrites such a file. Every change in `store.create`, `store.update` and `store.cancel` is saved synchronously (temporary file in the same directory, `fsync`, `rename`) before it returns; if saving throws, the in-memory change is undone and the error is rethrown, so the API answers `500 internal error` with the details only in the log. Keep the change, save and undo free of `await`. There is no lock file: document and keep the one-process-per-file limit. Loaded records must be exactly what `POST` and `PATCH` could have produced.
+- **Errors** are `BookingError` with an HTTP status (`400`, `404`, `409`, `413`). Anything else, including a failed save (`StorageError`), is logged and returned as `500 internal error`.
 
 ## Conventions
 

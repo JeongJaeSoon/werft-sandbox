@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { createApp } from '../src/server.js';
+import { createFileStorage } from '../src/storage.js';
+import { createStore } from '../src/store.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'booking-data-'));
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+let counter = 0;
+const freshDir = () => {
+  counter += 1;
+  const dir = path.join(root, `case-${counter}`);
+  fs.mkdirSync(dir);
+  return dir;
+};
+
+const slot = (from, to, extra = {}) => ({
+  room: 'A',
+  title: 'Reading group',
+  start: `2027-03-10T${from}:00+09:00`,
+  end: `2027-03-10T${to}:00+09:00`,
+  ...extra,
+});
+
+const record = (extra = {}) => ({
+  id: 'one',
+  room: 'A',
+  title: 'T',
+  start: 1000,
+  end: 2000,
+  status: 'confirmed',
+  createdAt: 1,
+  ...extra,
+});
+
+const writeData = (file, bookings) => fs.writeFileSync(file, JSON.stringify({ version: 1, bookings }));
+const leftovers = (dir) => fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'));
+
+test('blank DATA_FILE keeps the store in memory only', () => {
+  const dir = freshDir();
+  for (const dataFile of [undefined, '', '   ']) {
+    const store = createStore({ dataFile });
+    store.create(slot('14:00', '15:00'));
+    assert.equal(store.list().length, 1);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('restores created, updated and cancelled bookings after a restart', () => {
+  const file = path.join(freshDir(), 'bookings.json');
+  const first = createStore({ dataFile: file });
+  const kept = first.create(slot('10:00', '11:00'));
+  const moved = first.create(slot('12:00', '13:00'));
+  const cancelled = first.create(slot('14:00', '15:00', { room: 'B' }));
+  first.update(moved.id, { title: 'Moved', end: '2027-03-10T14:00:00+09:00' });
+  first.cancel(cancelled.id);
+  first.cancel(cancelled.id); // cancelling twice is still fine
+
+  const second = createStore({ dataFile: ` ${file} ` });
+  assert.deepEqual(second.list({ includeCancelled: true }), first.list({ includeCancelled: true }));
+  assert.deepEqual(second.list().map((b) => b.id), [kept.id, moved.id]);
+  assert.equal(second.get(cancelled.id).status, 'cancelled');
+  assert.equal(second.get(moved.id).title, 'Moved');
+  // The restored store still enforces conflicts and can be changed and saved again.
+  assert.throws(() => second.create(slot('13:30', '13:45')), { status: 409 });
+  const again = second.create(slot('16:00', '17:00'));
+  assert.ok(createStore({ dataFile: file }).get(again.id));
+  assert.deepEqual(leftovers(path.dirname(file)), []);
+});
+
+test('starts empty when the file does not exist yet, and creates it on the first change', () => {
+  const file = path.join(freshDir(), 'new.json');
+  const store = createStore({ dataFile: file });
+  assert.deepEqual(store.list({ includeCancelled: true }), []);
+  assert.equal(fs.existsSync(file), false);
+  store.create(slot('10:00', '11:00'));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, 1);
+});
+
+test('refuses to start on an unusable path', () => {
+  const dir = freshDir();
+  assert.throws(() => createStore({ dataFile: path.join(dir, 'missing', 'b.json') }), /directory does not exist/);
+  assert.throws(() => createStore({ dataFile: dir }), /not a regular file/);
+  const plain = path.join(dir, 'plain');
+  fs.writeFileSync(plain, '');
+  assert.throws(() => createStore({ dataFile: path.join(plain, 'b.json') }), /not a directory/);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const locked = path.join(dir, 'locked');
+    fs.mkdirSync(locked, { mode: 0o500 });
+    assert.throws(() => createStore({ dataFile: path.join(locked, 'b.json') }), /not writable/);
+    fs.chmodSync(locked, 0o700);
+  }
+});
+
+test('refuses to start on an empty, corrupt or malformed file', () => {
+  const file = path.join(freshDir(), 'bad.json');
+  const cases = [
+    ['', /empty \(0 bytes\)/],
+    ['{"version":1,"bookings":[', /not valid JSON/],
+    ['[]', /must hold an object/],
+    ['null', /must hold an object/],
+    ['{"bookings":[]}', /unsupported version/],
+    ['{"version":2,"bookings":[]}', /unsupported version/],
+    ['{"version":1}', /must be an array/],
+  ];
+  for (const [text, pattern] of cases) {
+    fs.writeFileSync(file, text);
+    assert.throws(() => createStore({ dataFile: file }), pattern, text);
+    assert.equal(fs.readFileSync(file, 'utf8'), text, 'a refused file is left untouched');
+  }
+});
+
+test('refuses to start when a record is invalid', () => {
+  const file = path.join(freshDir(), 'records.json');
+  const { id, ...noId } = record();
+  const invalid = [
+    'text',
+    null,
+    noId,
+    record({ extra: 1 }),
+    record({ id: '' }),
+    record({ room: ' A ' }),
+    record({ title: '' }),
+    record({ title: 'a\nb' }),
+    record({ room: 'x'.repeat(201) }),
+    record({ start: '2027-03-10T10:00:00Z' }),
+    record({ start: 1.5 }),
+    record({ createdAt: Number.NaN }),
+    record({ end: 1000 }),
+    record({ end: 500 }),
+    record({ status: 'pending' }),
+  ];
+  for (const bad of invalid) {
+    writeData(file, [bad]);
+    assert.throws(() => createStore({ dataFile: file }), /DATA_FILE booking #1/, JSON.stringify(bad));
+  }
+  writeData(file, [record(), record({ start: 5000, end: 6000 }), record({ start: 7000, end: 8000 })]);
+  assert.throws(() => createStore({ dataFile: file }), /duplicate id/);
+});
+
+test('refuses to start when confirmed bookings overlap, but accepts overlapping cancelled ones', () => {
+  const file = path.join(freshDir(), 'overlap.json');
+  writeData(file, [record(), record({ id: 'two', room: 'a', start: 1500, end: 2500 })]);
+  assert.throws(() => createStore({ dataFile: file }), /overlap in room/);
+
+  writeData(file, [
+    record(),
+    record({ id: 'two', start: 1500, end: 2500, status: 'cancelled' }),
+    record({ id: 'three', start: 2000, end: 3000 }), // back to back is fine
+    record({ id: 'four', room: 'B', start: 1500, end: 2500 }),
+  ]);
+  assert.equal(createStore({ dataFile: file }).list({ includeCancelled: true }).length, 4);
+});
+
+// A file system whose steps can be made to fail.
+function failing(step) {
+  return {
+    ...fs,
+    [step]: (...args) => {
+      if (failing.armed) throw Object.assign(new Error(`disk trouble in ${step}`), { code: 'EIO' });
+      return fs[step](...args);
+    },
+  };
+}
+
+test('a failed save leaves memory and the file unchanged and leaves no temporary file', async (t) => {
+  for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync']) {
+    await t.test(step, () => {
+      const dir = freshDir();
+      const file = path.join(dir, 'bookings.json');
+      const store = createStore({ dataFile: file });
+      const booking = store.create(slot('10:00', '11:00'));
+      const other = store.create(slot('12:00', '13:00'));
+      const before = store.list({ includeCancelled: true });
+      const fileBefore = fs.readFileSync(file, 'utf8');
+
+      const broken = createStore({ storage: createFileStorage(file, { fs: failing(step) }) });
+      failing.armed = false;
+      assert.deepEqual(broken.list({ includeCancelled: true }), before);
+      failing.armed = true;
+      try {
+        assert.throws(() => broken.create(slot('15:00', '16:00')), /cannot save/);
+        assert.throws(() => broken.update(booking.id, { title: 'Changed', end: '2027-03-10T11:30:00+09:00' }), /cannot save/);
+        assert.throws(() => broken.cancel(other.id), /cannot save/);
+      } finally {
+        failing.armed = false;
+      }
+      assert.deepEqual(broken.list({ includeCancelled: true }), before);
+      assert.equal(fs.readFileSync(file, 'utf8'), fileBefore);
+      assert.deepEqual(leftovers(dir), []);
+      assert.deepEqual(fs.readdirSync(dir), ['bookings.json']);
+    });
+  }
+});
+
+test('answers 500 without details when saving fails, and the booking is not kept', async () => {
+  const dir = freshDir();
+  const file = path.join(dir, 'bookings.json');
+  failing.armed = false;
+  const store = createStore({ storage: createFileStorage(file, { fs: failing('renameSync') }) });
+  const app = createApp({ store });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...args) => logged.push(args);
+  try {
+    failing.armed = true;
+    const response = await fetch(`${base}/bookings`, { method: 'POST', body: JSON.stringify(slot('10:00', '11:00')) });
+    failing.armed = false;
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: 'internal error' });
+    assert.match(String(logged[0]?.[0]), /disk trouble/, 'the details go to the server log');
+    assert.deepEqual(await (await fetch(`${base}/bookings?includeCancelled=true`)).json(), []);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    // The same time can be booked once saving works again.
+    const retry = await fetch(`${base}/bookings`, { method: 'POST', body: JSON.stringify(slot('10:00', '11:00')) });
+    assert.equal(retry.status, 201);
+  } finally {
+    console.error = originalError;
+    app.closeAllConnections();
+    app.close();
+  }
+});

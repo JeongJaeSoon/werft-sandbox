@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { overlaps } from './overlap.js';
+import { createFileStorage } from './storage.js';
 import { hasControlChars } from './text.js';
 
 export class BookingError extends Error {
@@ -68,8 +69,84 @@ const roomKey = (room) => room.trim().toLowerCase();
 
 const PATCHABLE_FIELDS = ['room', 'title', 'start', 'end'];
 
-export function createStore() {
+const RECORD_FIELDS = ['id', 'room', 'title', 'start', 'end', 'status', 'createdAt'];
+const MAX_TIME = 8.64e15; // the largest time a Date can hold
+
+// Checks one record read from the data file. Stored values are already in their final form
+// (trimmed text, times as epoch milliseconds), so nothing is cleaned up: anything that
+// POST or PATCH could not have produced is refused.
+function restoreRecord(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
+  const unknown = Object.keys(raw).find((key) => !RECORD_FIELDS.includes(key));
+  if (unknown !== undefined) throw new Error(`unknown field: ${unknown}`);
+  const missing = RECORD_FIELDS.find((key) => !(key in raw));
+  if (missing !== undefined) throw new Error(`missing field: ${missing}`);
+  if (typeof raw.id !== 'string' || raw.id === '' || hasControlChars(raw.id)) throw new Error('invalid id');
+  for (const field of ['room', 'title']) {
+    const value = raw[field];
+    if (
+      typeof value !== 'string' || value === '' || value !== value.trim() ||
+      hasControlChars(value) || [...value].length > MAX_TEXT_LENGTH
+    ) {
+      throw new Error(`invalid ${field}`);
+    }
+  }
+  for (const field of ['start', 'end', 'createdAt']) {
+    if (!Number.isSafeInteger(raw[field]) || Math.abs(raw[field]) > MAX_TIME) throw new Error(`invalid ${field}`);
+  }
+  if (raw.end <= raw.start) throw new Error('end must be after start');
+  if (raw.status !== 'confirmed' && raw.status !== 'cancelled') throw new Error('invalid status');
+  return Object.fromEntries(RECORD_FIELDS.map((key) => [key, raw[key]]));
+}
+
+// Without `dataFile` (unset, empty or only spaces) the bookings live in memory only.
+// With it, they are loaded from that file at creation (an invalid file throws, so the server
+// does not start) and written back after every change. `storage` is `{ load, save }` and lets
+// tests replace the file handling.
+export function createStore({ dataFile, storage } = {}) {
   const bookings = new Map();
+  const file = typeof dataFile === 'string' ? dataFile.trim() : '';
+  storage ??= file === '' ? undefined : createFileStorage(file);
+
+  // Nothing is added to the store until the whole file has been checked.
+  function restore(records) {
+    const restored = new Map();
+    records.forEach((raw, index) => {
+      let record;
+      try {
+        record = restoreRecord(raw);
+        if (restored.has(record.id)) throw new Error('duplicate id');
+      } catch (error) {
+        throw new Error(`DATA_FILE booking #${index + 1}: ${error.message}`);
+      }
+      if (record.status === 'confirmed') {
+        for (const other of restored.values()) {
+          if (other.status === 'confirmed' && roomKey(other.room) === roomKey(record.room) && overlaps(record, other)) {
+            throw new Error(`DATA_FILE bookings overlap in room ${JSON.stringify(record.room)}: ${other.id} and ${record.id}`);
+          }
+        }
+      }
+      restored.set(record.id, record);
+    });
+    return restored;
+  }
+
+  if (storage) {
+    for (const [id, record] of restore(storage.load())) bookings.set(id, record);
+  }
+
+  // Runs after the in-memory change. When saving fails, `undo` puts memory back as it was and
+  // the error is thrown again, so the file and memory never disagree. Everything stays
+  // synchronous: there is no await between a change, its save and a possible undo.
+  function persist(undo) {
+    if (!storage) return;
+    try {
+      storage.save([...bookings.values()]);
+    } catch (error) {
+      undo();
+      throw error;
+    }
+  }
 
   // Only confirmed bookings block a room. `ignoreId` lets an update skip the booking being changed,
   // so it may overlap its own previous time.
@@ -102,6 +179,7 @@ export function createStore() {
       }
       assertNoConflict(booking);
       bookings.set(booking.id, booking);
+      persist(() => bookings.delete(booking.id));
       return { ...booking };
     },
 
@@ -136,15 +214,21 @@ export function createStore() {
       const changed = PATCHABLE_FIELDS.some((field) => next[field] !== current[field]);
       const moved = ['room', 'start', 'end'].some((field) => next[field] !== current[field]);
       if (moved) assertNoConflict(next, id);
-      if (changed) bookings.set(id, next);
+      if (changed) {
+        bookings.set(id, next);
+        persist(() => bookings.set(id, current));
+      }
       return { booking: { ...next }, changed };
     },
 
     cancel(id) {
       const booking = bookings.get(id);
       if (!booking) throw new BookingError(404, 'booking not found');
-      booking.status = 'cancelled';
-      return { ...booking };
+      if (booking.status === 'cancelled') return { ...booking };
+      const cancelled = { ...booking, status: 'cancelled' };
+      bookings.set(id, cancelled);
+      persist(() => bookings.set(id, booking));
+      return { ...cancelled };
     },
 
     get(id) {

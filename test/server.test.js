@@ -395,7 +395,8 @@ test('GET /bookings.csv shows a title changed by PATCH', async () => {
     await csvRowFor('Csv-H'),
     `${kept.id},Csv-H,"바뀐 제목, ""quoted"" 🎉",2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
   );
-  await patch(kept.id, JSON.stringify({ title: '=1+1' }));
+  const second = await patch(kept.id, JSON.stringify({ title: '=1+1' }));
+  assert.equal(second.status, 200);
   assert.equal(
     await csvRowFor('Csv-H'),
     `${kept.id},Csv-H,'=1+1,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,

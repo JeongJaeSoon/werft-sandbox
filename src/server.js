@@ -91,9 +91,14 @@ function parseRange(searchParams) {
   return { from, to };
 }
 
-// Shared by GET /bookings and GET /bookings.csv so both validate the query the same way.
+// Only the exact value `true` includes cancelled bookings; any other value (or none) does not.
+function parseIncludeCancelled(searchParams) {
+  return searchParams.get('includeCancelled') === 'true';
+}
+
+// Shared by GET /bookings, GET /bookings.csv and GET /bookings.ics so all validate the query the same way.
 function parseListQuery(searchParams) {
-  const includeCancelled = searchParams.get('includeCancelled') === 'true';
+  const includeCancelled = parseIncludeCancelled(searchParams);
   const room = parseRoomParam(searchParams);
   const { from, to } = parseRange(searchParams);
   return { includeCancelled, room, from, to };
@@ -155,6 +160,11 @@ export function createApp({
     // Shared with GET /bookings.csv: the same bookings, order and query checks.
     if (pathname === '/bookings.ics' && request.method === 'GET') {
       return [200, bookingsToIcs(store.list(parseListQuery(searchParams))), ICS_HEADERS];
+    }
+    // Rooms that appear in the bookings, with their counts. Only GET; `from`, `to` and other
+    // parameters are ignored. Cancelled-only rooms appear only with includeCancelled=true.
+    if (pathname === '/rooms' && request.method === 'GET') {
+      return [200, { rooms: store.rooms({ includeCancelled: parseIncludeCancelled(searchParams) }) }];
     }
     // Free time of one room. Uses the same confirmed, same-room overlap as the list, then the gaps.
     if (pathname === '/availability' && request.method === 'GET') {

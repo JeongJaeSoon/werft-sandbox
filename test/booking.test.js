@@ -483,3 +483,73 @@ test('list() keeps the order after an update moves a booking', () => {
   store.update(first.id, { start: '2027-03-10T13:00:00+09:00', end: '2027-03-10T14:00:00+09:00' });
   assert.deepEqual(store.list().map((item) => item.id), [second.id, first.id]);
 });
+
+// Bookings restored from a storage object keep the given id and createdAt, so the room-name
+// rule can be tested without depending on the clock or on random ids.
+const atHour = (hour) => Date.parse(`2027-03-10T${String(hour).padStart(2, '0')}:00:00+09:00`);
+const stored = (id, room, status, createdAt, hour) => ({
+  id,
+  room,
+  title: 'Stored',
+  start: atHour(hour),
+  end: atHour(hour + 1),
+  status,
+  createdAt,
+});
+const storeWith = (records) => createStore({ storage: { load: () => records, save() {} } });
+
+test('rooms() counts confirmed and cancelled bookings per room and sorts by room key', () => {
+  const store = storeWith([
+    stored('c1', 'Seminar', 'confirmed', 300, 9),
+    stored('c2', 'seminar', 'confirmed', 200, 10),
+    stored('c3', 'SEMINAR', 'cancelled', 100, 11),
+    stored('c4', 'B', 'confirmed', 400, 9),
+    stored('c5', 'Cancelled Only', 'cancelled', 500, 9),
+  ]);
+  assert.deepEqual(store.rooms(), [
+    { room: 'B', confirmed: 1, cancelled: 0 },
+    { room: 'SEMINAR', confirmed: 2, cancelled: 1 },
+  ]);
+  assert.deepEqual(store.rooms({ includeCancelled: true }), [
+    { room: 'B', confirmed: 1, cancelled: 0 },
+    { room: 'Cancelled Only', confirmed: 0, cancelled: 1 },
+    { room: 'SEMINAR', confirmed: 2, cancelled: 1 },
+  ]);
+});
+
+test('rooms() names a room after its earliest-created booking, cancelled ones included, ties by id', () => {
+  const store = storeWith([
+    stored('z1', 'K', 'confirmed', 700, 9),
+    stored('a1', 'k', 'cancelled', 700, 11), // same createdAt: the smaller id decides
+    stored('m1', 'k', 'confirmed', 800, 13),
+  ]);
+  assert.deepEqual(store.rooms(), [{ room: 'k', confirmed: 2, cancelled: 1 }]);
+  assert.deepEqual(store.rooms({ includeCancelled: true }), [{ room: 'k', confirmed: 2, cancelled: 1 }]);
+});
+
+test('rooms() keeps the name when includeCancelled is switched on for a mixed room', () => {
+  const store = storeWith([
+    stored('first', 'Lab', 'cancelled', 100, 9),
+    stored('second', 'lab', 'confirmed', 200, 10),
+  ]);
+  const shown = store.rooms().map((room) => room.room);
+  const all = store.rooms({ includeCancelled: true }).map((room) => room.room);
+  assert.deepEqual(shown, ['Lab']);
+  assert.deepEqual(all, ['Lab']);
+});
+
+test('rooms() changes the name when the earliest booking of a room is PATCHed to another case', () => {
+  const store = storeWith([
+    stored('early', 'Alpha', 'confirmed', 1, 9),
+    stored('late', 'alpha', 'confirmed', 2, 10),
+  ]);
+  assert.deepEqual(store.rooms(), [{ room: 'Alpha', confirmed: 2, cancelled: 0 }]);
+  store.update('early', { room: 'alpha' });
+  assert.deepEqual(store.rooms(), [{ room: 'alpha', confirmed: 2, cancelled: 0 }]);
+  assert.deepEqual(store.rooms({ includeCancelled: true }), [{ room: 'alpha', confirmed: 2, cancelled: 0 }]);
+});
+
+test('rooms() is an empty list when nothing is booked', () => {
+  assert.deepEqual(createStore().rooms(), []);
+  assert.deepEqual(createStore().rooms({ includeCancelled: true }), []);
+});

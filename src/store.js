@@ -256,5 +256,37 @@ export function createStore({ dataFile, storage } = {}) {
         )
         .map((booking) => ({ ...booking }));
     },
+
+    // One entry per room key, sorted by key (lower-case, trimmed). `confirmed` and `cancelled` are
+    // always both counted. Without includeCancelled only rooms with at least one confirmed booking
+    // are listed. The name shown is the one of the earliest-created booking of the room, cancelled
+    // ones included (ties go to the smaller id), so the name does not change when includeCancelled
+    // is switched on. A PATCH that changes the case of that booking's room changes the name.
+    rooms({ includeCancelled = false } = {}) {
+      const groups = new Map();
+      for (const booking of bookings.values()) {
+        const key = roomKey(booking.room);
+        let group = groups.get(key);
+        if (!group) {
+          group = { first: booking, confirmed: 0, cancelled: 0 };
+          groups.set(key, group);
+        } else if (
+          booking.createdAt < group.first.createdAt ||
+          (booking.createdAt === group.first.createdAt && booking.id < group.first.id)
+        ) {
+          group.first = booking;
+        }
+        if (booking.status === 'confirmed') group.confirmed += 1;
+        else group.cancelled += 1;
+      }
+      return [...groups.entries()]
+        .filter(([, group]) => includeCancelled || group.confirmed > 0)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([, group]) => ({
+          room: group.first.room,
+          confirmed: group.confirmed,
+          cancelled: group.cancelled,
+        }));
+    },
   };
 }

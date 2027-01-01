@@ -37,6 +37,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | `GET` | `/bookings.csv` | Downloads the same list as a CSV file, with the same query parameters and order (see below). |
 | `GET` | `/bookings.ics` | Downloads the same list as an iCalendar file for calendar apps, with the same query parameters and order (see [Calendar download](#calendar-download)). |
 | `GET` | `/availability` | Lists the free time of one room in a time range, as `slots` (see [Availability](#availability)). `room`, `from` and `to` are required. |
+| `GET` | `/rooms` | Lists the rooms that have bookings, with their confirmed and cancelled counts (see [Rooms](#rooms)). `includeCancelled=true` also lists rooms with only cancelled bookings. |
 | `GET` | `/bookings/:id` | Returns one booking, cancelled ones included (see below). `404` if the id is unknown. |
 | `GET` | `/bookings/:id.ics` | Downloads one booking as an iCalendar file, cancelled ones included (see [Calendar download](#calendar-download)). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
@@ -166,6 +167,44 @@ With the booking from the example above (10:00Z to 12:00Z in room `A`), the answ
 - A room with no bookings, or a room name that does not exist, gives `200` with the whole range as one slot, the same way `GET /bookings?room=` gives `[]` for a room without bookings. A mistyped room name therefore also looks completely free; check the `room` in the answer.
 - There is no minimum slot length and no slot grid: the slots are exact gaps, whatever their length.
 - A missing `room`, `from` or `to` is `400` (`room is required`, `from is required`, `to is required`). Repeated or empty `room`, `from` or `to`, and invalid times, are `400` with the same messages as on the list endpoints. Other methods on `/availability` give `404`.
+
+## Rooms
+
+`GET /rooms` lists the rooms that appear in the bookings, with how many confirmed and cancelled bookings each has. A client can use it to check a room name before sending it to `/availability` or a list filter.
+
+```sh
+curl "http://127.0.0.1:3000/rooms"
+```
+
+With two confirmed bookings in room `A` (one written as `a`) and one cancelled booking in room `B`, the answer is `200`:
+
+```json
+{
+  "rooms": [
+    { "room": "A", "confirmed": 2, "cancelled": 0 }
+  ]
+}
+```
+
+With `includeCancelled=true` the same data gives:
+
+```json
+{
+  "rooms": [
+    { "room": "A", "confirmed": 2, "cancelled": 0 },
+    { "room": "B", "confirmed": 0, "cancelled": 1 }
+  ]
+}
+```
+
+- Rooms are grouped the way all room comparisons are: case-insensitive, with surrounding spaces ignored. `A`, `a` and ` a ` are one room.
+- Each entry shows the room name of the earliest-created booking of that room, cancelled bookings included; if two have the same creation time, the smaller `id` decides. The name does not depend on `includeCancelled`. A booking keeps the name it was last written with, so a `PATCH` that changes only the case of the room of the earliest booking also changes the name shown for that room.
+- `confirmed` and `cancelled` are always both given, even when one of them is `0`.
+- Without `includeCancelled`, only rooms with at least one confirmed booking are listed. `includeCancelled=true` (exactly `true`, as on `GET /bookings`) also lists rooms whose bookings are all cancelled, with `confirmed` set to `0`. Any other value counts as not set.
+- Rooms are sorted by their lower-case name, in code unit order.
+- With no bookings (or none that match), the answer is `200` with `{ "rooms": [] }`.
+- `room`, `from`, `to` and other query parameters are ignored. There is no time-range filter on this endpoint.
+- Only `GET` is supported. Other methods (`POST`, `PATCH`, `DELETE`, `PUT`, `HEAD`) and paths below `/rooms` give `404` with `{"error":"not found"}`.
 
 ## CSV download
 

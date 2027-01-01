@@ -228,3 +228,21 @@ test('answers 500 without details when saving fails, and the booking is not kept
     app.close();
   }
 });
+
+test('room counts and names are the same after a restart, and reading them writes nothing', () => {
+  const file = path.join(freshDir(), 'rooms.json');
+  const first = createStore({ dataFile: file });
+  first.create(slot('09:00', '10:00', { room: 'Lab' }));
+  const cancelled = first.create(slot('11:00', '12:00', { room: 'lab' }));
+  first.cancel(cancelled.id);
+  first.create(slot('13:00', '14:00', { room: 'B' }));
+  const confirmedOnly = first.rooms();
+  const withCancelled = first.rooms({ includeCancelled: true });
+  const bytes = fs.readFileSync(file, 'utf8');
+
+  const second = createStore({ dataFile: file });
+  assert.deepEqual(second.rooms(), confirmedOnly);
+  assert.deepEqual(second.rooms({ includeCancelled: true }), withCancelled);
+  assert.equal(fs.readFileSync(file, 'utf8'), bytes, 'reading the room list does not change the file');
+  assert.deepEqual(leftovers(path.dirname(file)), []);
+});

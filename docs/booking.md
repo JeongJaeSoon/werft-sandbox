@@ -34,7 +34,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | `GET` | `/health` | `200` with `{"ok":true}`. `HEAD /health` answers `200` without a body. |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. An optional `Idempotency-Key` header makes a retry safe (see [Idempotency-Key](#idempotency-key)). |
 | `POST` | `/bookings/recurring` | Creates the same booking on several days or weeks at once, all or none, and returns the bookings with one summary mail (see [Recurring bookings](#recurring-bookings)). `409` if any occurrence collides. The optional `Idempotency-Key` header works as on `POST /bookings`. |
-| `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only and `?from=...&to=...` to list a time range (see below). Sorted by start time. |
+| `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only, `?seriesId=<id>` to list one recurring series and `?from=...&to=...` to list a time range (see below). Sorted by start time. |
 | `GET` | `/bookings.csv` | Downloads the same list as a CSV file, with the same query parameters and order (see below). |
 | `GET` | `/bookings.ics` | Downloads the same list as an iCalendar file for calendar apps, with the same query parameters and order (see [Calendar download](#calendar-download)). |
 | `GET` | `/availability` | Lists the free time of one room in a time range, as `slots` (see [Availability](#availability)). `room`, `from` and `to` are required. |
@@ -43,6 +43,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | `GET` | `/bookings/:id.ics` | Downloads one booking as an iCalendar file, cancelled ones included (see [Calendar download](#calendar-download)). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking (see below). |
+| `DELETE` | `/bookings/series/:seriesId` | Cancels the confirmed occurrences of a recurring series at once, all or none, optionally only those that end after `from` (see [Cancelling a series](#cancelling-a-series)). `404` if no booking has that `seriesId`. |
 
 Any other path or method gives `404` with `{"error":"not found"}` (there is no `405`). A request target that cannot be read as a path (for example `//`) gives `400` with `{"error":"invalid request URL"}`.
 
@@ -141,7 +142,7 @@ curl -X POST http://127.0.0.1:3000/bookings/recurring \
 ```
 
   (The `...` only shortens this example; the real answer holds complete booking objects.) In the `text`, a session that ends on another local date shows that date too (`1. 2027-03-24 23:00-2027-03-25 01:00`).
-- **`seriesId`**: a UUID that all bookings of the request share. It appears in every answer that shows such a booking (`GET /bookings`, `GET /bookings/:id`, `PATCH`, `DELETE`) and is not in the CSV and calendar downloads. Bookings made with `POST /bookings` have no `seriesId`. Every occurrence is a normal booking: it can be read, changed with `PATCH` (for example moved to another time) and cancelled with `DELETE` on its own, and it keeps its `seriesId`. There is no request yet that changes or cancels a whole series.
+- **`seriesId`**: a UUID that all bookings of the request share. It appears in every answer that shows such a booking (`GET /bookings`, `GET /bookings/:id`, `PATCH`, `DELETE`) and is not in the CSV and calendar downloads. Bookings made with `POST /bookings` have no `seriesId`. Every occurrence is a normal booking: it can be read, changed with `PATCH` (for example moved to another time) and cancelled with `DELETE` on its own, and it keeps its `seriesId`. A whole series is read with `GET /bookings?seriesId=...` (see [Listing bookings](#listing-bookings)) and cancelled with `DELETE /bookings/series/:seriesId` (see [Cancelling a series](#cancelling-a-series)). There is no request that changes a whole series.
 - **Routing**: the path `/bookings/recurring` is only routed for `POST`. Other methods give the usual `404` (`booking not found` for `GET`, `PATCH` and `DELETE`, because the path is then read as a booking id).
 
 ### Occurrences that overlap each other
@@ -189,7 +190,7 @@ Occurrences keep the **local wall-clock time** in the configured `TIMEZONE` (`As
 - **Same key, same request**: the retry gets the first `201` answer again, with the same `id`, the same booking and the same `mail`. No second booking is made. Unknown fields do not count as a difference. The request is compared by its trimmed `room` and `title` (case-sensitively, so `A` and `a` are different here) and by `start` and `end`.
 - **Same key, different request**: `409` with `{"error":"Idempotency-Key was already used with a different request."}`. Nothing is booked.
 - **Failed first call**: a call that answers `400`, `409` or `500` is not remembered, so the same key can be used again with a valid request.
-- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE`. No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
+- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
 - **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept; this counts keys, not bytes, so the answer of a recurring request (up to 52 bookings) counts as one key even though it is larger in the file. When that limit is exceeded, the oldest key is dropped and the server logs it. Expired and excess keys are removed at the next saved change.
 - **Without the header**: `POST` works as before, so the same request sent twice gives `409`.
 - **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` and `POST /bookings/recurring` read the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
@@ -208,13 +209,14 @@ curl "http://127.0.0.1:3000/bookings?from=2027-03-24T00:00:00Z&to=2027-03-25T00:
 - Only `confirmed` bookings are listed. `includeCancelled=true` (exactly `true`) adds the cancelled ones.
 - `room=A` lists only that room's bookings, matching the name the same way as above (`room=a` finds the same bookings). It combines with `includeCancelled=true` and with `from`/`to`.
 - An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
+- `seriesId=<id>` lists only the bookings of that [recurring series](#recurring-bookings). The id is compared exactly as sent: it is not trimmed and the case is not changed. It combines with `room`, `includeCancelled=true` and `from`/`to`, so `?seriesId=<id>&includeCancelled=true` shows every occurrence of the series and `?seriesId=<id>&from=...` shows what [`DELETE /bookings/series/:seriesId?from=...`](#cancelling-a-series) would cancel. An empty or blank `seriesId`, or one given more than once, is a `400`. An unknown `seriesId` gives `200` and `[]` (not `404`), like a room with no bookings. Bookings made with `POST /bookings` are in no series. `GET /bookings.csv` and `GET /bookings.ics` take the same parameter; their columns and `UID`s do not change, so the CSV still has no `seriesId` column.
 
 ### Time range and order
 
-`GET /bookings` and `GET /bookings.csv` accept `from` and `to`, ISO 8601 times with an explicit offset, checked like `start` and `end` (same rules as `POST`: the date and time must exist, `24:00` is rejected). They select the bookings that overlap the half-open range `[from, to)`, so a booking that only partly falls inside the range is included. Both are optional and may be used alone: `from` alone means "ends after `from`", `to` alone means "starts before `to`". Without either, nothing is filtered by time.
+`GET /bookings`, `GET /bookings.csv` and `GET /bookings.ics` accept `from` and `to`, ISO 8601 times with an explicit offset, checked like `start` and `end` (same rules as `POST`: the date and time must exist, `24:00` is rejected). They select the bookings that overlap the half-open range `[from, to)`, so a booking that only partly falls inside the range is included. Both are optional and may be used alone: `from` alone means "ends after `from`", `to` alone means "starts before `to`". Without either, nothing is filtered by time.
 
 - A booking ending exactly at `from`, or starting exactly at `to`, is not included (half-open, like the conflict check).
-- The range combines with `room` and `includeCancelled`; all filters must match.
+- The range combines with `room`, `seriesId` and `includeCancelled`; all filters must match.
 - `from` or `to` that is empty, blank, given more than once, not a valid time, or not followed by a later `to` (`to` must be after `from`; equal values are rejected too) is a `400`. On `/bookings.csv` this is a JSON `400`, not a CSV.
 - Times are compared as instants, so `+09:00` and `Z` can be mixed. `TIMEZONE` does not apply.
 - In a query string a literal `+` is read as a space, so write the offset as `%2B` (`+09:00` becomes `%2B09:00`) or use `Z`.
@@ -388,6 +390,35 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
   "createdAt": "2027-01-01T04:32:56.562Z"
 }
 ```
+
+## Cancelling a series
+
+`DELETE /bookings/series/:seriesId` cancels the confirmed occurrences of one [recurring series](#recurring-bookings) in one request, all or none. It is saved with a single write, so if saving fails nothing is cancelled and the answer is `500`. `:seriesId` is the `seriesId` of a `POST /bookings/recurring` answer, used exactly as given.
+
+```sh
+curl -X DELETE http://127.0.0.1:3000/bookings/series/$SERIES_ID
+curl -X DELETE "http://127.0.0.1:3000/bookings/series/$SERIES_ID?from=2027-04-07T00:00:00Z"
+```
+
+- **`from`** (optional): an ISO 8601 time with an offset, checked like `from` of `GET /bookings` (empty, blank, repeated or invalid is `400`; write `+` as `%2B` in a query string). Only occurrences that **end after `from`** are cancelled (`end > from`), the same rule as the `from` filter of the list. An occurrence that is running at `from` (it started before and ends after) is cancelled too, and one that ends exactly at `from` is kept. Without `from`, every confirmed occurrence is cancelled, whether it lies in the past or the future. `from` is checked before the series is looked up, so an invalid `from` is `400` even for an unknown series. Other query parameters are ignored.
+- **Answer**: `200` with `seriesId`, the counts and `bookings`, the occurrences cancelled by this request, as booking objects with `status` `cancelled`, in the order of the list (`start`, `end`, creation time, `id`). There is no `mail`, as with `DELETE /bookings/:id`.
+
+```json
+{
+  "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1",
+  "total": 4,
+  "cancelled": 3,
+  "alreadyCancelled": 1,
+  "kept": 0,
+  "bookings": [ { "id": "...", "status": "cancelled", "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1", "...": "..." } ]
+}
+```
+
+  `total` is the number of occurrences the series has now, and `total` is always `cancelled` + `alreadyCancelled` + `kept`. `alreadyCancelled` counts occurrences that were cancelled before this request (on their own or by an earlier series cancel), wherever they lie in time. `kept` counts only confirmed occurrences that were left because of `from`. (The `...` only shortens this example.)
+- **Nothing to cancel**: when every occurrence is already cancelled, or `from` leaves all confirmed ones alone, the answer is `200` with `cancelled` `0` and `bookings` `[]`, and nothing is changed or saved. Cancelling a series twice is therefore safe.
+- **Unknown series**: `404` with `{"error":"series not found"}`. A booking `id` is not a `seriesId`.
+- **Routing**: only `DELETE` is routed on this path. Other methods, and a trailing slash or an extra segment, give the usual `404` (`not found`). The path `/bookings/series` with no id is still read as the booking id `series`.
+- **Idempotency-Key**: the header is not read here. The stored answers of `POST /bookings/recurring` are not changed: a retry of the original request with the same key still returns the first `201` answer, in which the occurrences are `confirmed`, and books nothing. Read the current state with `GET /bookings?seriesId=...&includeCancelled=true`.
 
 ## Errors
 

@@ -179,6 +179,13 @@ function restoreKeyRecord(raw, restoredBookings) {
   };
 }
 
+// The order of every list: start, then end, then createdAt, then id.
+const compareBookings = (a, b) =>
+  a.start - b.start ||
+  a.end - b.end ||
+  a.createdAt - b.createdAt ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 // Without `dataFile` (unset, empty or only spaces) the bookings live in memory only.
 // With it, they are loaded from that file at creation (an invalid file throws, so the server
 // does not start) and written back after every change. `storage` is `{ load, save }` and lets
@@ -508,6 +515,40 @@ export function createStore({
       return { ...cancelled };
     },
 
+    // Cancels the confirmed bookings of one series, all or none. With `from` (epoch ms) only those
+    // with `end > from` are cancelled, the same rule as the `from` filter of `list`. Bookings that are
+    // already cancelled are left alone and counted in `alreadyCancelled`; confirmed ones that end at or
+    // before `from` are counted in `kept`. So `total === cancelled + alreadyCancelled + kept`.
+    // `bookings` holds the newly cancelled ones in the order of `list`. An unknown series is a 404; a
+    // known one with nothing to cancel changes and saves nothing. Like `cancel`, it must stay synchronous.
+    cancelSeries(seriesId, { from } = {}) {
+      const members = [...bookings.values()].filter((booking) => booking.seriesId === seriesId);
+      if (members.length === 0) throw new BookingError(404, 'series not found');
+      const alreadyCancelled = members.filter((booking) => booking.status === 'cancelled').length;
+      const confirmed = members.filter((booking) => booking.status === 'confirmed');
+      const targets = confirmed.filter((booking) => from === undefined || booking.end > from);
+      const result = {
+        total: members.length,
+        cancelled: targets.length,
+        alreadyCancelled,
+        kept: confirmed.length - targets.length,
+      };
+      if (targets.length === 0) return { ...result, bookings: [] };
+      const keysBefore = new Map(idempotencyKeys);
+      for (const booking of targets) bookings.set(booking.id, { ...booking, status: 'cancelled' });
+      pruneKeys(now());
+      persist(() => {
+        for (const booking of targets) bookings.set(booking.id, booking);
+        putBackKeys(keysBefore);
+      });
+      return {
+        ...result,
+        bookings: targets
+          .map((booking) => ({ ...booking, status: 'cancelled' }))
+          .sort(compareBookings),
+      };
+    },
+
     get(id) {
       const booking = bookings.get(id);
       return booking && { ...booking };
@@ -517,20 +558,16 @@ export function createStore({
     // then id, so the same bookings come back in the same order on every call.
     // `from` and `to` (epoch ms, both optional) select bookings that overlap the half-open
     // interval [from, to): a booking touching only its edge is left out.
-    list({ includeCancelled = false, room, from, to } = {}) {
+    // `seriesId` (optional) keeps only the bookings of that series, compared exactly.
+    list({ includeCancelled = false, room, seriesId, from, to } = {}) {
       const key = room === undefined ? undefined : roomKey(room);
       return [...bookings.values()]
         .filter((booking) => includeCancelled || booking.status === 'confirmed')
         .filter((booking) => key === undefined || roomKey(booking.room) === key)
+        .filter((booking) => seriesId === undefined || booking.seriesId === seriesId)
         .filter((booking) => from === undefined || booking.end > from)
         .filter((booking) => to === undefined || booking.start < to)
-        .sort(
-          (a, b) =>
-            a.start - b.start ||
-            a.end - b.end ||
-            a.createdAt - b.createdAt ||
-            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-        )
+        .sort(compareBookings)
         .map((booking) => ({ ...booking }));
     },
 

@@ -10,14 +10,18 @@ Node.js 22.9 or newer. There are no dependencies to install. The examples below 
 
 ## Quick start
 
-Start the server:
+You need two terminals: one keeps the server running, the other sends the requests.
+
+**Terminal 1: start the server.** It keeps running until you stop it with Ctrl+C.
 
 ```sh
 cp .env.example .env
 npm start
 ```
 
-It prints `booking API on http://127.0.0.1:3000`. Check that it is up:
+It prints `booking API on http://127.0.0.1:3000`.
+
+**Terminal 2: send requests with `curl`.** Check that the server is up:
 
 ```sh
 curl http://127.0.0.1:3000/health
@@ -28,6 +32,7 @@ Create a booking. `start` and `end` are ISO 8601 times with an explicit offset (
 
 ```sh
 curl -X POST http://127.0.0.1:3000/bookings \
+  -H 'Content-Type: application/json' \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00"}'
 ```
 
@@ -50,22 +55,25 @@ curl -X POST http://127.0.0.1:3000/bookings \
 }
 ```
 
-The `id` is different for every booking. Times in answers are always in UTC. The confirmation `mail` is only built, never sent.
+The `id` is different for every booking. Two kinds of times appear here:
 
-List the active bookings, or read one by its `id`:
+- In the `booking`, `start` and `end` are always in UTC: `19:00+09:00` is shown as `10:00:00.000Z`.
+- In the `mail`, the times are local times in the configured `TIMEZONE` (`Asia/Seoul` by default): `19:00-21:00 (Asia/Seoul)`.
 
-```sh
-curl http://127.0.0.1:3000/bookings
-curl http://127.0.0.1:3000/bookings/<id>
-```
+The mail is only built, never sent.
 
-Cancel a booking. The answer is the booking with `"status": "cancelled"`; cancelled bookings no longer appear in the list and no longer block the room:
+Copy the `id` from your own answer into a shell variable (the value below is the one from the example), then use it to read and cancel the booking:
 
 ```sh
-curl -X DELETE http://127.0.0.1:3000/bookings/<id>
+ID=f34bbdf1-a8ca-4e42-ac83-f22b0120dc03
+curl http://127.0.0.1:3000/bookings          # list the active bookings
+curl http://127.0.0.1:3000/bookings/$ID      # read one booking
+curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 ```
 
-If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`) are described in [docs/booking.md](docs/booking.md).
+Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
+
+If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV download, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`) are described in [docs/booking.md](docs/booking.md).
 
 ## Test
 

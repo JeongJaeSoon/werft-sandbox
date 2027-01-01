@@ -2,11 +2,13 @@
 
 A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication.
 
-The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
+The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=3492cf4f-a6b6-478b-8c36-742988872456` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples for creating, updating and cancelling show the answers of one real booking, in that order, so the id and `createdAt` are the same in all of them; they differ on every run.
 
 ## Configuration
 
 Settings are read once when the server starts, from the environment or from `.env` (see `.env.example`).
+
+On `SIGTERM` or `SIGINT` the server stops accepting connections, lets running requests finish and exits with code 0 (it prints `<signal> received, shutting down`). A request that is still running after 5 seconds, or a second signal, ends the process at once with code 1. Bookings are only in memory, so they are gone after any stop.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -26,7 +28,7 @@ Settings are read once when the server starts, from the environment or from `.en
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking (see below). |
 
-Any other path or method gives `404` with `{"error":"not found"}`.
+Any other path or method gives `404` with `{"error":"not found"}` (there is no `405`). A request target that cannot be read as a path (for example `//`) gives `400` with `{"error":"invalid request URL"}`.
 
 ## The booking object
 
@@ -210,8 +212,8 @@ A failed request answers with a status code and a JSON object with a single `err
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`) |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`) |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, or the booking is cancelled | `the room is already booked at that time`, `a cancelled booking cannot be modified` |
-| `413` | Request body over 10 000 bytes | `request body is too large` |
+| `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |
 | `500` | Unexpected server error (the details are only in the server log) | `internal error` |

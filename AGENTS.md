@@ -51,6 +51,8 @@ Keep code, tests and `docs/booking.md` in step: when behaviour changes, update a
   - `TIMEZONE` (default `Asia/Seoul`) and `MAIL_FROM` (default `meetups@example.com`): an empty or whitespace-only value means the default, and surrounding spaces are trimmed.
   - A non-empty `MAIL_FROM` must look like `name@domain` (no spaces, control characters, `<`, `>` or second `@`); otherwise the server stops at startup (`resolveFrom` in `src/server.js`).
   - An invalid `TIMEZONE` stops the server at startup with an error, so a bad setting never fails in the middle of a `POST` after the booking was stored.
+- **HTTP contract**: any other path or method is `404` `not found`; do not add `405` (it is documented as `404`). A request target that `new URL` cannot parse is `400` `invalid request URL`. Every JSON answer carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` (`JSON_HEADERS`). A `Content-Length` over 10 000 bytes is refused with `413` before the body is read; the streaming check in `readJson` stays as well.
+- **Shutdown**: `src/main.js` handles `SIGTERM` and `SIGINT` by closing the server, waiting for running requests (at most 5 seconds) and exiting `0`; a second signal or the timeout exits `1`.
 - **Errors** are `BookingError` with an HTTP status (`400`, `404`, `409`, `413`). Anything else is logged and returned as `500 internal error`.
 
 ## Conventions

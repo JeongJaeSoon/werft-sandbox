@@ -22,3 +22,25 @@ app.on('error', (error) => {
 app.listen(port, '127.0.0.1', () => {
   console.log(`booking API on http://127.0.0.1:${app.address().port}`);
 });
+
+// On SIGTERM or SIGINT stop taking new connections, let running requests finish and exit 0.
+// Bookings are only in memory, so there is nothing to save. A second signal, or a request that
+// does not finish within SHUTDOWN_TIMEOUT_MS, ends the process at once.
+const SHUTDOWN_TIMEOUT_MS = 5000;
+let shuttingDown = false;
+
+function shutdown(signal) {
+  if (shuttingDown) process.exit(1);
+  shuttingDown = true;
+  console.log(`${signal} received, shutting down`);
+  const timer = setTimeout(() => {
+    console.error('shutdown timed out, exiting');
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  timer.unref();
+  app.close(() => process.exit(0));
+  app.closeIdleConnections();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { bookingsToCsv } from './csv.js';
 import { confirmationMail } from './mail.js';
 import { BookingError, createStore } from './store.js';
 
@@ -46,6 +47,23 @@ function resolveTimeZone(value) {
   return timeZone;
 }
 
+// Shared by GET /bookings and GET /bookings.csv so both validate the query the same way.
+function parseListQuery(searchParams) {
+  const includeCancelled = searchParams.get('includeCancelled') === 'true';
+  const rooms = searchParams.getAll('room');
+  if (rooms.length > 1) throw new BookingError(400, 'room may be given only once');
+  if (rooms.length === 1 && rooms[0].trim() === '') throw new BookingError(400, 'room must not be empty');
+  return { includeCancelled, room: rooms[0] };
+}
+
+const JSON_HEADERS = { 'content-type': 'application/json' };
+const CSV_HEADERS = {
+  'content-type': 'text/csv; charset=utf-8',
+  'content-disposition': 'attachment; filename="bookings.csv"',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+};
+
 export function createApp({
   store = createStore(),
   from,
@@ -59,14 +77,11 @@ export function createApp({
   async function route(request) {
     const { pathname, searchParams } = new URL(request.url, 'http://localhost');
     if (pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return [200, { ok: true }];
+    if (pathname === '/bookings.csv' && request.method === 'GET') {
+      return [200, bookingsToCsv(store.list(parseListQuery(searchParams))), CSV_HEADERS];
+    }
     if (pathname === '/bookings') {
-      if (request.method === 'GET') {
-        const includeCancelled = searchParams.get('includeCancelled') === 'true';
-        const rooms = searchParams.getAll('room');
-        if (rooms.length > 1) throw new BookingError(400, 'room may be given only once');
-        if (rooms.length === 1 && rooms[0].trim() === '') throw new BookingError(400, 'room must not be empty');
-        return [200, store.list({ includeCancelled, room: rooms[0] }).map(toJson)];
-      }
+      if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];
       if (request.method === 'POST') {
         const booking = store.create(await readJson(request));
         const mail = confirmationMail(booking, { from, timeZone });
@@ -92,14 +107,16 @@ export function createApp({
   return createServer(async (request, response) => {
     let status;
     let body;
+    let headers = JSON_HEADERS;
     try {
-      [status, body] = await route(request);
+      [status, body, headers = JSON_HEADERS] = await route(request);
     } catch (error) {
       if (!(error instanceof BookingError)) console.error(error);
       status = error instanceof BookingError ? error.status : 500;
+      headers = JSON_HEADERS;
       body = { error: status === 500 ? 'internal error' : error.message };
     }
-    response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(JSON.stringify(body));
+    response.writeHead(status, headers);
+    response.end(typeof body === 'string' ? body : JSON.stringify(body));
   });
 }

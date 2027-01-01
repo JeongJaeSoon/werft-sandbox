@@ -286,3 +286,95 @@ test('PATCH with title, room and time together keeps the booking intact when it 
   const inOriginalRoom = await (await fetch(`${base}/bookings?room=s1`)).json();
   assert.deepEqual(inOriginalRoom.map((item) => item.id), [booking.id]);
 });
+
+const CSV_HEADER = 'id,room,title,start,end,status,createdAt';
+const csvLines = async (response) => (await response.text()).split('\r\n').slice(0, -1);
+const bookCsv = async (room, title = 'CSV test', hour = 14) => (await (await post(JSON.stringify({
+  room,
+  title,
+  start: `2027-05-01T${String(hour).padStart(2, '0')}:00:00+09:00`,
+  end: `2027-05-01T${String(hour + 1).padStart(2, '0')}:00:00+09:00`,
+}))).json()).booking;
+
+test('GET /bookings.csv sends a CSV download with safe headers', async () => {
+  const kept = await bookCsv('Csv-A', 'Kept, "quoted"');
+  const response = await fetch(`${base}/bookings.csv?room=csv-a`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
+  assert.equal(response.headers.get('content-disposition'), 'attachment; filename="bookings.csv"');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  const text = await response.text();
+  assert.ok(text.endsWith('\r\n'));
+  const lines = text.split('\r\n').slice(0, -1);
+  assert.equal(lines[0], CSV_HEADER);
+  assert.equal(lines.length, 2);
+  assert.equal(
+    lines[1],
+    `${kept.id},Csv-A,"Kept, ""quoted""",2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+});
+
+test('GET /bookings.csv leaves out cancelled bookings unless includeCancelled=true', async () => {
+  const kept = await bookCsv('Csv-B', 'Kept', 10);
+  const gone = await bookCsv('Csv-B', 'Gone', 12);
+  await fetch(`${base}/bookings/${gone.id}`, { method: 'DELETE' });
+
+  const byDefault = await csvLines(await fetch(`${base}/bookings.csv?room=Csv-B`));
+  assert.equal(byDefault.length, 2);
+  assert.ok(byDefault[1].startsWith(`${kept.id},`));
+
+  const all = await csvLines(await fetch(`${base}/bookings.csv?room=Csv-B&includeCancelled=true`));
+  assert.equal(all.length, 3);
+  assert.ok(all.some((line) => line.startsWith(`${gone.id},`) && line.includes(',cancelled,')));
+
+  const notExactly = await csvLines(await fetch(`${base}/bookings.csv?room=Csv-B&includeCancelled=1`));
+  assert.equal(notExactly.length, 2);
+});
+
+test('GET /bookings.csv filters by room like GET /bookings', async () => {
+  const wanted = await bookCsv('Csv-C', 'Wanted', 9);
+  await bookCsv('Csv-D', 'Other', 9);
+  for (const room of ['csv-c', '%20CSV-C%20']) {
+    const lines = await csvLines(await fetch(`${base}/bookings.csv?room=${room}`));
+    assert.equal(lines.length, 2, room);
+    assert.ok(lines[1].startsWith(`${wanted.id},`));
+  }
+});
+
+test('GET /bookings.csv gives only the header for a room with no bookings', async () => {
+  const response = await fetch(`${base}/bookings.csv?room=Csv-nobody`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), `${CSV_HEADER}\r\n`);
+});
+
+test('GET /bookings.csv neutralises formulas from titles', async () => {
+  await bookCsv('Csv-E', '=1+1');
+  const lines = await csvLines(await fetch(`${base}/bookings.csv?room=Csv-E`));
+  assert.ok(lines[1].includes(",'=1+1,"));
+});
+
+test('GET /bookings.csv answers a bad room with a JSON 400', async () => {
+  for (const query of ['room=', 'room=%20%20', 'room=a&room=b']) {
+    const response = await fetch(`${base}/bookings.csv?${query}`);
+    assert.equal(response.status, 400, query);
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.equal(response.headers.get('content-disposition'), null);
+    assert.ok((await response.json()).error);
+  }
+});
+
+test('/bookings.csv accepts only GET', async () => {
+  const response = await fetch(`${base}/bookings.csv`, { method: 'POST', body: '{}' });
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('content-type'), 'application/json');
+});
+
+test('GET /bookings still answers JSON with the same query checks', async () => {
+  const response = await fetch(`${base}/bookings?room=`);
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.get('content-type'), 'application/json');
+  const ok = await fetch(`${base}/bookings?room=Csv-nobody`);
+  assert.equal(ok.headers.get('content-type'), 'application/json');
+  assert.deepEqual(await ok.json(), []);
+});

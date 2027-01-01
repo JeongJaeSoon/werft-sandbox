@@ -26,6 +26,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only (see below). |
+| `GET` | `/bookings.csv` | Downloads the same list as a CSV file (see below). |
 | `GET` | `/bookings/:id` | Returns one booking, cancelled ones included (see below). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
@@ -38,6 +39,22 @@ curl -X POST http://127.0.0.1:3000/bookings \
 Room names are compared case-insensitively and without surrounding spaces, so `A`, `a` and ` a ` are the same room: booking `a` while `A` is taken at that time gives `409`. A booking keeps the room name as it was last written, when it was created or updated.
 
 `GET /bookings?room=A` lists only that room's bookings, matching the name the same way (`room=a` finds the same bookings). It combines with `includeCancelled=true`. An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
+
+### CSV download
+
+`GET /bookings.csv` returns the same bookings as `GET /bookings`, as a CSV file. It takes the same query parameters and checks them the same way: cancelled bookings are left out unless `includeCancelled=true`, and `room=<name>` filters by room (case-insensitive, surrounding spaces ignored). An empty or blank `room`, or `room` given more than once, is a `400` with a JSON error body, not a CSV.
+
+```sh
+curl -OJ "http://127.0.0.1:3000/bookings.csv?room=A&includeCancelled=true"
+```
+
+- Columns, in this order: `id,room,title,start,end,status,createdAt`. `start`, `end` and `createdAt` are ISO 8601 in UTC (`2027-03-24T05:00:00.000Z`); `TIMEZONE` does not apply. Rows are in the order the bookings were created.
+- The first line is always the header, so no bookings gives a header only (`200`).
+- Lines end with CRLF, the last one too (RFC 4180). A field with a comma, a double quote or a line break is wrapped in double quotes, and a double quote inside it is doubled.
+- A field that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so that a spreadsheet shows it as text instead of running it as a formula. For example the title `=SUM(A1)` is written as `'=SUM(A1)`.
+- The body is UTF-8 without a byte order mark. In Excel, open the file with the UTF-8 import (Data > From Text/CSV) instead of double-clicking it, or Korean text may look garbled.
+- Headers: `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="bookings.csv"`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The file name is fixed.
+- Only `GET` is supported; other methods give `404`.
 
 ### Reading one booking
 

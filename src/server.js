@@ -3,10 +3,27 @@ import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
 import { bookingsToIcs } from './ics.js';
 import { confirmationMail } from './mail.js';
-import { BookingError, createStore, parseTime } from './store.js';
+import { BookingError, createStore, IDEMPOTENCY_KEY_PATTERN, parseTime } from './store.js';
 import { hasControlChars } from './text.js';
 
 const MAX_BODY_BYTES = 10_000;
+
+// Reads the Idempotency-Key header of POST /bookings. `rawHeaders` is used so that a repeated header is
+// seen as repeated (Node's `headers` object would merge it). Optional spaces and tabs around the value
+// are not part of it, as in HTTP. Returns undefined when the header is absent.
+function readIdempotencyKey(request) {
+  const values = [];
+  for (let index = 0; index < request.rawHeaders.length; index += 2) {
+    if (request.rawHeaders[index].toLowerCase() === 'idempotency-key') values.push(request.rawHeaders[index + 1]);
+  }
+  if (values.length === 0) return undefined;
+  if (values.length > 1) throw new BookingError(400, 'Idempotency-Key may be given only once');
+  const key = values[0].replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!IDEMPOTENCY_KEY_PATTERN.test(key)) {
+    throw new BookingError(400, 'Idempotency-Key must be 1 to 255 visible ASCII characters');
+  }
+  return key;
+}
 
 async function readJson(request) {
   // A declared length over the limit is refused before any of the body is read.
@@ -184,9 +201,17 @@ export function createApp({
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];
       if (request.method === 'POST') {
-        const booking = store.create(await readJson(request));
-        const mail = confirmationMail(booking, { from, timeZone });
-        return [201, { booking: toJson(booking), mail }];
+        const idempotencyKey = readIdempotencyKey(request);
+        const input = await readJson(request);
+        // The answer is built inside store.createOnce, before the booking is saved, so a retry gets the same answer back.
+        const { response } = store.createOnce(input, {
+          idempotencyKey,
+          respond: (booking) => ({
+            booking: toJson(booking),
+            mail: confirmationMail(booking, { from, timeZone }),
+          }),
+        });
+        return [201, response];
       }
     }
     // Must come before the generic /bookings/:id match, which would otherwise read "<id>.ics" as an id.

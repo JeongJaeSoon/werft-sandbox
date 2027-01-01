@@ -496,7 +496,7 @@ const stored = (id, room, status, createdAt, hour) => ({
   status,
   createdAt,
 });
-const storeWith = (records) => createStore({ storage: { load: () => records, save() {} } });
+const storeWith = (records) => createStore({ storage: { load: () => ({ bookings: records, idempotencyKeys: [] }), save() {} } });
 
 test('rooms() counts confirmed and cancelled bookings per room and sorts by room key', () => {
   const store = storeWith([

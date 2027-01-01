@@ -72,6 +72,13 @@ const PATCHABLE_FIELDS = ['room', 'title', 'start', 'end'];
 const RECORD_FIELDS = ['id', 'room', 'title', 'start', 'end', 'status', 'createdAt'];
 const MAX_TIME = 8.64e15; // the largest time a Date can hold
 
+// Idempotency-Key: one string of 1 to 255 visible ASCII characters (0x21-0x7E).
+export const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,255}$/;
+export const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_IDEMPOTENCY_KEYS = 1000;
+const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'createdAt'];
+const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
+
 // Checks one record read from the data file. Stored values are already in their final form
 // (trimmed text, times as epoch milliseconds), so nothing is cleaned up: anything that
 // POST or PATCH could not have produced is refused.
@@ -99,12 +106,69 @@ function restoreRecord(raw) {
   return Object.fromEntries(RECORD_FIELDS.map((key) => [key, raw[key]]));
 }
 
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hasExactFields = (value, fields) =>
+  Object.keys(value).length === fields.length && fields.every((field) => field in value);
+
+// The values of a request that decide whether a retry is the same request. Unknown fields are not part of it.
+const fingerprintOf = (booking) => ({ room: booking.room, title: booking.title, start: booking.start, end: booking.end });
+const sameFingerprint = (a, b) => a.room === b.room && a.title === b.title && a.start === b.start && a.end === b.end;
+
+// Checks one Idempotency-Key record read from the data file. `restoredBookings` holds the bookings
+// already checked, so the record must point at one of them.
+function restoreKeyRecord(raw, restoredBookings) {
+  if (!isPlainObject(raw)) throw new Error('not an object');
+  const unknown = Object.keys(raw).find((field) => !KEY_RECORD_FIELDS.includes(field));
+  if (unknown !== undefined) throw new Error(`unknown field: ${unknown}`);
+  const missing = KEY_RECORD_FIELDS.find((field) => !(field in raw));
+  if (missing !== undefined) throw new Error(`missing field: ${missing}`);
+  if (typeof raw.key !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(raw.key)) throw new Error('invalid key');
+  const { fingerprint } = raw;
+  if (
+    !isPlainObject(fingerprint) || !hasExactFields(fingerprint, FINGERPRINT_FIELDS) ||
+    typeof fingerprint.room !== 'string' || typeof fingerprint.title !== 'string' ||
+    !Number.isSafeInteger(fingerprint.start) || !Number.isSafeInteger(fingerprint.end)
+  ) {
+    throw new Error('invalid fingerprint');
+  }
+  if (typeof raw.bookingId !== 'string' || !restoredBookings.has(raw.bookingId)) {
+    throw new Error('bookingId does not match a booking');
+  }
+  // The answer is whatever the caller built for the booking; it must at least be that booking's answer.
+  const { response } = raw;
+  if (!isPlainObject(response) || !isPlainObject(response.booking) || response.booking.id !== raw.bookingId) {
+    throw new Error('invalid response');
+  }
+  if (!Number.isSafeInteger(raw.createdAt) || Math.abs(raw.createdAt) > MAX_TIME) throw new Error('invalid createdAt');
+  return {
+    key: raw.key,
+    fingerprint: { ...fingerprint },
+    bookingId: raw.bookingId,
+    response,
+    createdAt: raw.createdAt,
+  };
+}
+
 // Without `dataFile` (unset, empty or only spaces) the bookings live in memory only.
 // With it, they are loaded from that file at creation (an invalid file throws, so the server
 // does not start) and written back after every change. `storage` is `{ load, save }` and lets
-// tests replace the file handling.
-export function createStore({ dataFile, storage } = {}) {
+// tests replace the file handling. `now`, `idempotencyTtlMs` and `maxIdempotencyKeys` can be
+// injected so that expiry and the size limit can be tested.
+export function createStore({
+  dataFile,
+  storage,
+  now = () => Date.now(),
+  idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
+  maxIdempotencyKeys = DEFAULT_MAX_IDEMPOTENCY_KEYS,
+} = {}) {
+  if (!Number.isSafeInteger(idempotencyTtlMs) || idempotencyTtlMs <= 0) {
+    throw new Error('idempotencyTtlMs must be a positive integer');
+  }
+  if (!Number.isSafeInteger(maxIdempotencyKeys) || maxIdempotencyKeys <= 0) {
+    throw new Error('maxIdempotencyKeys must be a positive integer');
+  }
   const bookings = new Map();
+  const idempotencyKeys = new Map();
   const file = typeof dataFile === 'string' ? dataFile.trim() : '';
   storage ??= file === '' ? undefined : createFileStorage(file);
 
@@ -131,17 +195,65 @@ export function createStore({ dataFile, storage } = {}) {
     return restored;
   }
 
-  if (storage) {
-    for (const [id, record] of restore(storage.load())) bookings.set(id, record);
+  function restoreKeys(records, restoredBookings) {
+    const restored = new Map();
+    records.forEach((raw, index) => {
+      let record;
+      try {
+        record = restoreKeyRecord(raw, restoredBookings);
+        if (restored.has(record.key)) throw new Error('duplicate key');
+      } catch (error) {
+        throw new Error(`DATA_FILE idempotency key #${index + 1}: ${error.message}`);
+      }
+      restored.set(record.key, record);
+    });
+    return restored;
   }
 
-  // Runs after the in-memory change. When saving fails, `undo` puts memory back as it was and
-  // the error is thrown again, so the file and memory never disagree. Everything stays
-  // synchronous: there is no await between a change, its save and a possible undo.
+  if (storage) {
+    const loaded = storage.load();
+    for (const [id, record] of restore(loaded.bookings)) bookings.set(id, record);
+    for (const [key, record] of restoreKeys(loaded.idempotencyKeys, bookings)) idempotencyKeys.set(key, record);
+  }
+
+  // A key record is live for `idempotencyTtlMs` after it was created; `liveKeyRecord` ignores expired ones.
+  const isExpired = (record, time) => time - record.createdAt >= idempotencyTtlMs;
+
+  function liveKeyRecord(key, time) {
+    const record = idempotencyKeys.get(key);
+    return record && !isExpired(record, time) ? record : undefined;
+  }
+
+  // Drops the expired key records, then the oldest ones while there are more than the limit.
+  // It runs only inside a change that is saved, so a failed change leaves the records as they were.
+  function pruneKeys(time) {
+    for (const [key, record] of idempotencyKeys) {
+      if (isExpired(record, time)) idempotencyKeys.delete(key);
+    }
+    while (idempotencyKeys.size > maxIdempotencyKeys) {
+      let oldest;
+      for (const record of idempotencyKeys.values()) {
+        if (oldest === undefined || record.createdAt < oldest.createdAt) oldest = record;
+      }
+      idempotencyKeys.delete(oldest.key);
+      console.warn('idempotency key limit reached: the oldest key was dropped');
+    }
+  }
+
+  // Puts the key records back exactly as they were in a copy taken before a change.
+  function putBackKeys(snapshot) {
+    idempotencyKeys.clear();
+    for (const [key, record] of snapshot) idempotencyKeys.set(key, record);
+  }
+
+  // Runs after the in-memory change. Bookings and key records are saved together. When saving
+  // fails, `undo` puts memory back as it was and the error is thrown again, so the file and memory
+  // never disagree. Everything stays synchronous: there is no await between a change, its save and
+  // a possible undo.
   function persist(undo) {
     if (!storage) return;
     try {
-      storage.save([...bookings.values()]);
+      storage.save({ bookings: [...bookings.values()], idempotencyKeys: [...idempotencyKeys.values()] });
     } catch (error) {
       undo();
       throw error;
@@ -163,24 +275,64 @@ export function createStore({ dataFile, storage } = {}) {
     }
   }
 
+  // Validates and stores one booking. With `idempotencyKey` the first successful call is kept with its
+  // answer, and the same key with the same request gets that answer back without a new booking. A key
+  // is remembered only when the booking is saved, so a failed call (400, 409 or 500) leaves no record.
+  // `respond(booking)` builds the answer before anything changes, so the stored answer is the one returned.
+  function insert(input, { idempotencyKey, respond = (booking) => ({ booking }) } = {}) {
+    const time = now();
+    const booking = {
+      id: randomUUID(),
+      room: parseText(input?.room, 'room'),
+      title: parseText(input?.title, 'title'),
+      start: parseTime(input?.start, 'start'),
+      end: parseTime(input?.end, 'end'),
+      status: 'confirmed',
+      createdAt: time,
+    };
+    if (booking.end <= booking.start) {
+      throw new BookingError(400, 'end must be after start');
+    }
+    if (idempotencyKey !== undefined) {
+      const known = liveKeyRecord(idempotencyKey, time);
+      if (known) {
+        if (!sameFingerprint(known.fingerprint, fingerprintOf(booking))) {
+          throw new BookingError(409, 'Idempotency-Key was already used with a different request.');
+        }
+        return { booking: undefined, replayed: true, response: structuredClone(known.response) };
+      }
+    }
+    assertNoConflict(booking);
+    const response = respond({ ...booking });
+    const keysBefore = new Map(idempotencyKeys);
+    bookings.set(booking.id, booking);
+    if (idempotencyKey !== undefined) {
+      idempotencyKeys.delete(idempotencyKey); // an expired record with the same key
+      idempotencyKeys.set(idempotencyKey, {
+        key: idempotencyKey,
+        fingerprint: fingerprintOf(booking),
+        bookingId: booking.id,
+        response: structuredClone(response),
+        createdAt: time,
+      });
+    }
+    pruneKeys(time);
+    persist(() => {
+      bookings.delete(booking.id);
+      putBackKeys(keysBefore);
+    });
+    return { booking: { ...booking }, replayed: false, response: structuredClone(response) };
+  }
+
   return {
     create(input) {
-      const booking = {
-        id: randomUUID(),
-        room: parseText(input?.room, 'room'),
-        title: parseText(input?.title, 'title'),
-        start: parseTime(input?.start, 'start'),
-        end: parseTime(input?.end, 'end'),
-        status: 'confirmed',
-        createdAt: Date.now(),
-      };
-      if (booking.end <= booking.start) {
-        throw new BookingError(400, 'end must be after start');
-      }
-      assertNoConflict(booking);
-      bookings.set(booking.id, booking);
-      persist(() => bookings.delete(booking.id));
-      return { ...booking };
+      return insert(input).booking;
+    },
+
+    // Returns `{ replayed, response }`: the answer to send, and whether it is a stored answer for a retry.
+    createOnce(input, options) {
+      const { replayed, response } = insert(input, options);
+      return { replayed, response };
     },
 
     // Changes room, title, start and/or end of a confirmed booking. Everything is checked on a
@@ -215,8 +367,13 @@ export function createStore({ dataFile, storage } = {}) {
       const moved = ['room', 'start', 'end'].some((field) => next[field] !== current[field]);
       if (moved) assertNoConflict(next, id);
       if (changed) {
+        const keysBefore = new Map(idempotencyKeys);
         bookings.set(id, next);
-        persist(() => bookings.set(id, current));
+        pruneKeys(now());
+        persist(() => {
+          bookings.set(id, current);
+          putBackKeys(keysBefore);
+        });
       }
       return { booking: { ...next }, changed };
     },
@@ -226,8 +383,13 @@ export function createStore({ dataFile, storage } = {}) {
       if (!booking) throw new BookingError(404, 'booking not found');
       if (booking.status === 'cancelled') return { ...booking };
       const cancelled = { ...booking, status: 'cancelled' };
+      const keysBefore = new Map(idempotencyKeys);
       bookings.set(id, cancelled);
-      persist(() => bookings.set(id, booking));
+      pruneKeys(now());
+      persist(() => {
+        bookings.set(id, booking);
+        putBackKeys(keysBefore);
+      });
       return { ...cancelled };
     },
 

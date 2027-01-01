@@ -29,6 +29,15 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 
 ## Endpoints
 
+### Path parameters
+
+The parts of a path that name a booking or a series (`:id` in `/bookings/:id`, `/bookings/:id.ics`, `:seriesId` in `/bookings/series/:seriesId`) are percent-decoded once, like the values in a query string, so `GET /bookings/3492cf4f%2Da6b6%2D478b%2D8c36%2D742988872456` reads the same booking as the unencoded id. The route is matched first and the segment is decoded afterwards:
+
+- An encoded slash (`%2F`) stays inside its segment. `/bookings/a%2Fb` is one id, `a/b`, which is unknown (`404`); it never selects another route.
+- The `.ics` suffix is looked for after decoding, so `/bookings/$ID%2Eics` is the calendar file of `$ID`, like `/bookings/$ID.ics`. Only `GET` reads it.
+- A malformed escape (for example `%E0%A4%A`) is `400` with `{"error":"invalid request URL"}`, on every method.
+- The decoded `seriesId` is the one echoed in the answer of `DELETE /bookings/series/:seriesId`.
+
 | Method | Path | Result |
 | --- | --- | --- |
 | `GET` | `/health` | `200` with `{"ok":true}`. `HEAD /health` answers `200` without a body. |
@@ -68,7 +77,7 @@ Any other path or method gives `404` with `{"error":"not found"}` (there is no `
 
 ## Creating a booking
 
-`POST /bookings` takes a JSON object with `room`, `title`, `start` and `end`. `room` and `title` must be non-empty text (spaces around them are trimmed). Unknown fields are ignored.
+`POST /bookings` takes a JSON object with `room`, `title`, `start` and `end`. `room` and `title` must be non-empty text (spaces around them are trimmed). Unknown fields are ignored. A body that is valid JSON but not an object (`null`, an array, a string, a number) is `400` with `request body must be a JSON object`, the same answer as on `POST /bookings/recurring` and `PATCH /bookings/:id`; a body that is not JSON at all is `400` with `request body must be JSON`.
 
 `room` and `title` are put into the confirmation mail, so they are checked on `POST` and on `PATCH` alike: ASCII control characters (`0x00`-`0x1F`, which include `\r`, `\n` and tab, and `0x7F`) are refused with `400` (`room must not contain control characters`), also a line break at the end, and more than 200 characters after trimming is refused with `400` (`room must be at most 200 characters`). The same applies to `title`. The mail builder also replaces any control character with a space, as a second line of defence.
 
@@ -206,7 +215,7 @@ curl "http://127.0.0.1:3000/bookings?room=A"
 curl "http://127.0.0.1:3000/bookings?from=2027-03-24T00:00:00Z&to=2027-03-25T00:00:00Z"
 ```
 
-- Only `confirmed` bookings are listed. `includeCancelled=true` (exactly `true`) adds the cancelled ones.
+- Only `confirmed` bookings are listed. `includeCancelled=true` (exactly `true`) adds the cancelled ones; given once, any other value counts as not set. `includeCancelled` given more than once is a `400` (`includeCancelled may be given only once`), like `room`, `seriesId`, `from` and `to`, also on `GET /bookings.csv`, `GET /bookings.ics` and `GET /rooms`.
 - `room=A` lists only that room's bookings, matching the name the same way as above (`room=a` finds the same bookings). It combines with `includeCancelled=true` and with `from`/`to`.
 - An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
 - `seriesId=<id>` lists only the bookings of that [recurring series](#recurring-bookings). The id is compared exactly as sent: it is not trimmed and the case is not changed. It combines with `room`, `includeCancelled=true` and `from`/`to`, so `?seriesId=<id>&includeCancelled=true` shows every occurrence of the series and `?seriesId=<id>&from=...` shows what [`DELETE /bookings/series/:seriesId?from=...`](#cancelling-a-series) would cancel. An empty or blank `seriesId`, or one given more than once, is a `400`. An unknown `seriesId` gives `200` and `[]` (not `404`), like a room with no bookings. Bookings made with `POST /bookings` are in no series. `GET /bookings.csv` and `GET /bookings.ics` take the same parameter; their columns and `UID`s do not change, so the CSV still has no `seriesId` column.
@@ -289,7 +298,7 @@ With `includeCancelled=true` the same data gives:
 - Rooms are grouped the way all room comparisons are: case-insensitive, with surrounding spaces ignored. `A`, `a` and ` a ` are one room.
 - Each entry shows the room name of the earliest-created booking of that room, cancelled bookings included; if two have the same creation time, the smaller `id` decides. The name does not depend on `includeCancelled`. A booking keeps the name it was last written with, so a `PATCH` that changes only the case of the room of the earliest booking also changes the name shown for that room.
 - `confirmed` and `cancelled` are always both given, even when one of them is `0`.
-- Without `includeCancelled`, only rooms with at least one confirmed booking are listed. `includeCancelled=true` (exactly `true`, as on `GET /bookings`) also lists rooms whose bookings are all cancelled, with `confirmed` set to `0`. Any other value counts as not set.
+- Without `includeCancelled`, only rooms with at least one confirmed booking are listed. `includeCancelled=true` (exactly `true`, as on `GET /bookings`) also lists rooms whose bookings are all cancelled, with `confirmed` set to `0`. Any other value counts as not set, but `includeCancelled` given more than once is `400`, as on `GET /bookings`.
 - Rooms are sorted by their lower-case name, in code unit order.
 - With no bookings (or none that match), the answer is `200` with `{ "rooms": [] }`.
 - `room`, `from`, `to` and other query parameters are ignored. There is no time-range filter on this endpoint.
@@ -297,7 +306,7 @@ With `includeCancelled=true` the same data gives:
 
 ## CSV download
 
-`GET /bookings.csv` returns the same bookings as `GET /bookings`, as a CSV file. It takes the same query parameters and checks them the same way: cancelled bookings are left out unless `includeCancelled=true`, `room=<name>` filters by room (case-insensitive, surrounding spaces ignored) and `from`/`to` filter by time range. An invalid `room`, `from` or `to` is a `400` with a JSON error body, not a CSV.
+`GET /bookings.csv` returns the same bookings as `GET /bookings`, as a CSV file. It takes the same query parameters and checks them the same way: cancelled bookings are left out unless `includeCancelled=true`, `room=<name>` filters by room (case-insensitive, surrounding spaces ignored) and `from`/`to` filter by time range. An invalid `room`, `from` or `to`, or an `includeCancelled` given more than once, is a `400` with a JSON error body, not a CSV.
 
 ```sh
 curl -OJ "http://127.0.0.1:3000/bookings.csv?room=A&includeCancelled=true"
@@ -313,7 +322,7 @@ curl -OJ "http://127.0.0.1:3000/bookings.csv?room=A&includeCancelled=true"
 
 ## Calendar download
 
-`GET /bookings.ics` returns the same bookings as `GET /bookings.csv`, as an iCalendar (RFC 5545) file that calendar apps can import. It takes the same query parameters and checks them the same way: `includeCancelled=true`, `room=<name>`, `from` and `to`, with the same rules. An invalid query is a `400` with a JSON body. `GET /bookings/:id.ics` returns one booking as a calendar file, cancelled ones included, like `GET /bookings/:id`. An unknown id is `404` with `{"error":"booking not found"}` as JSON.
+`GET /bookings.ics` returns the same bookings as `GET /bookings.csv`, as an iCalendar (RFC 5545) file that calendar apps can import. It takes the same query parameters and checks them the same way: `includeCancelled=true` (given more than once: `400`), `room=<name>`, `from` and `to`, with the same rules. An invalid query is a `400` with a JSON body. `GET /bookings/:id.ics` returns one booking as a calendar file, cancelled ones included, like `GET /bookings/:id`. An unknown id is `404` with `{"error":"booking not found"}` as JSON.
 
 ```sh
 curl -OJ "http://127.0.0.1:3000/bookings.ics?room=A"
@@ -430,8 +439,10 @@ A failed request answers with a status code and a JSON object with an `error` te
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, the booking is cancelled, or the Idempotency-Key was already used with a different request | `the room is already booked at that time`, `a cancelled booking cannot be modified`, `Idempotency-Key was already used with a different request.` |
 | `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |
 | `500` | Unexpected server error, including a failed save when `DATA_FILE` is set (the details are only in the server log) | `internal error` |
+
+A client that closes the connection while the server is still reading its request body gets no answer (there is nobody to send it to), and nothing is logged or changed: the request is simply dropped before anything is stored. This is not counted as a `500`.

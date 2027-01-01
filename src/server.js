@@ -110,8 +110,26 @@ function parseRange(searchParams) {
 }
 
 // Only the exact value `true` includes cancelled bookings; any other value (or none) does not.
+// Given more than once it is a 400, like the other filters.
 function parseIncludeCancelled(searchParams) {
-  return searchParams.get('includeCancelled') === 'true';
+  const values = searchParams.getAll('includeCancelled');
+  if (values.length > 1) throw new BookingError(400, 'includeCancelled may be given only once');
+  return values[0] === 'true';
+}
+
+// A path segment is decoded once, after the route has been matched, so an encoded "/" (%2F) never
+// splits a segment. A malformed escape (for example "%E0%A4%A") is a 400, not a 500.
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new BookingError(400, 'invalid request URL');
+  }
+}
+
+// The client went away while the request was still being read. There is nobody left to answer.
+function isClientAbort(error, request) {
+  return error?.code === 'ECONNRESET' || (request.aborted === true && error?.message === 'aborted');
 }
 
 // `seriesId` is optional and compared exactly (no trimming or case folding). An empty or blank value
@@ -244,30 +262,34 @@ export function createApp({
     // even for an unknown series. Only DELETE; other methods fall through to the 404 below.
     const seriesMatch = pathname.match(/^\/bookings\/series\/([^/]+)$/);
     if (seriesMatch && request.method === 'DELETE') {
+      const seriesId = decodeSegment(seriesMatch[1]);
       const from = parseTimeParam(searchParams, 'from');
-      const { bookings, ...counts } = store.cancelSeries(seriesMatch[1], { from });
-      return [200, { seriesId: seriesMatch[1], ...counts, bookings: bookings.map(toJson) }];
-    }
-    // Must come before the generic /bookings/:id match, which would otherwise read "<id>.ics" as an id.
-    const icsMatch = pathname.match(/^\/bookings\/([^/]+)\.ics$/);
-    if (icsMatch && request.method === 'GET') {
-      const booking = store.get(icsMatch[1]);
-      if (!booking) throw new BookingError(404, 'booking not found');
-      return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
+      const { bookings, ...counts } = store.cancelSeries(seriesId, { from });
+      return [200, { seriesId, ...counts, bookings: bookings.map(toJson) }];
     }
     const match = pathname.match(/^\/bookings\/([^/]+)$/);
-    if (match && request.method === 'GET') {
-      const booking = store.get(match[1]);
-      if (!booking) throw new BookingError(404, 'booking not found');
-      return [200, toJson(booking)];
+    if (match) {
+      // The segment is decoded once, here. A "<id>.ics" segment (also "<id>%2Eics") is the calendar file of
+      // one booking; the check comes after decoding and before the generic /bookings/:id handling below.
+      const segment = decodeSegment(match[1]);
+      if (request.method === 'GET' && segment.length > '.ics'.length && segment.endsWith('.ics')) {
+        const booking = store.get(segment.slice(0, -'.ics'.length));
+        if (!booking) throw new BookingError(404, 'booking not found');
+        return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
+      }
+      if (request.method === 'GET') {
+        const booking = store.get(segment);
+        if (!booking) throw new BookingError(404, 'booking not found');
+        return [200, toJson(booking)];
+      }
+      if (request.method === 'PATCH') {
+        const { booking, changed } = store.update(segment, await readJson(request));
+        // Every field of the mail comes from room, title, start or end, so any real change renews it.
+        const mail = changed ? confirmationMail(booking, { from, timeZone }) : null;
+        return [200, { booking: toJson(booking), mail }];
+      }
+      if (request.method === 'DELETE') return [200, toJson(store.cancel(segment))];
     }
-    if (match && request.method === 'PATCH') {
-      const { booking, changed } = store.update(match[1], await readJson(request));
-      // Every field of the mail comes from room, title, start or end, so any real change renews it.
-      const mail = changed ? confirmationMail(booking, { from, timeZone }) : null;
-      return [200, { booking: toJson(booking), mail }];
-    }
-    if (match && request.method === 'DELETE') return [200, toJson(store.cancel(match[1]))];
     throw new BookingError(404, 'not found');
   }
 
@@ -278,6 +300,8 @@ export function createApp({
     try {
       [status, body, headers = JSON_HEADERS] = await route(request);
     } catch (error) {
+      // The client hung up while its body was being read: nothing to log, and no one to answer.
+      if (isClientAbort(error, request)) return;
       if (!(error instanceof BookingError)) console.error(error);
       status = error instanceof BookingError ? error.status : 500;
       headers = JSON_HEADERS;

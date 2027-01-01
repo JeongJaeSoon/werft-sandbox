@@ -360,12 +360,13 @@ export function createStore({
   // `respond(booking)` builds the answer before anything changes, so the stored answer is the one returned.
   function insert(input, { idempotencyKey, respond = (booking) => ({ booking }) } = {}) {
     const time = now();
+    if (!isPlainObject(input)) throw new BookingError(400, 'request body must be a JSON object');
     const booking = {
       id: randomUUID(),
-      room: parseText(input?.room, 'room'),
-      title: parseText(input?.title, 'title'),
-      start: parseTime(input?.start, 'start'),
-      end: parseTime(input?.end, 'end'),
+      room: parseText(input.room, 'room'),
+      title: parseText(input.title, 'title'),
+      start: parseTime(input.start, 'start'),
+      end: parseTime(input.end, 'end'),
       status: 'confirmed',
       createdAt: time,
     };

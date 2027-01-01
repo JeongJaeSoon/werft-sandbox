@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { parsePort } from '../src/port.js';
 
 const main = new URL('../src/main.js', import.meta.url).pathname;
@@ -29,76 +28,68 @@ test('rejects everything else with a readable message', () => {
   }
 });
 
-const STARTUP_MS = 5000;
-const EXIT_MS = 5000;
-const children = new Set();
+const TIMEOUT_MS = 5000;
 
-// Whatever a test leaves running is killed when the file is done.
-after(() => {
-  for (const child of children) child.kill('SIGKILL');
-});
-
-const within = (promise, ms, what) => {
-  const timer = new AbortController();
-  const timeout = sleep(ms, undefined, { signal: timer.signal }).then(
-    () => { throw new Error(`timed out after ${ms} ms waiting for ${what}`); },
-    () => new Promise(() => {}),
-  );
-  return Promise.race([promise, timeout]).finally(() => timer.abort());
+// Fails with a readable message if `promise` takes longer than TIMEOUT_MS.
+const within = (promise, what) => {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${TIMEOUT_MS} ms waiting for ${what}`)), TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 };
 
-// Starts src/main.js. `exited` settles when the process ends; `listening`
-// settles with the startup line, or rejects with the process output if the
-// server exits first or says nothing within STARTUP_MS.
-const start = (env) => {
+// Starts src/main.js with the given environment. The process is stopped when
+// the test ends, whether it passed or not.
+//   run.stdout, run.stderr  what it has printed so far
+//   run.exited              resolves with the exit code once it ends
+//   run.listening()         resolves with the startup line; rejects, with the
+//                           output, if it exits or stays silent first
+function startServer(t, env) {
   const child = spawn(process.execPath, [main], {
     env: { ...process.env, PORT: undefined, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  children.add(child);
-  const run = { child, stdout: '', stderr: '' };
+  const run = { stdout: '', stderr: '' };
   child.stdout.on('data', (chunk) => { run.stdout += chunk; });
   child.stderr.on('data', (chunk) => { run.stderr += chunk; });
-
   run.exited = new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => {
-      children.delete(child);
-      resolve({ code, signal });
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code));
+  });
+  const output = () => `stdout ${JSON.stringify(run.stdout)}, stderr ${JSON.stringify(run.stderr)}`;
+
+  run.listening = async () => {
+    const startupLine = new Promise((resolve, reject) => {
+      const check = () => {
+        const line = run.stdout.split('\n').find((text) => text.startsWith('booking API on '));
+        if (line) resolve(line);
+      };
+      child.stdout.on('data', check);
+      run.exited.then((code) => reject(new Error(`server exited with code ${code} before it listened`)));
     });
-  });
-  const output = () => `stdout: ${JSON.stringify(run.stdout)} stderr: ${JSON.stringify(run.stderr)}`;
+    try {
+      return await within(startupLine, 'the server to listen');
+    } catch (error) {
+      throw new Error(`${error.message}; ${output()}`);
+    }
+  };
 
-  run.listening = within(new Promise((resolve, reject) => {
-    const check = () => {
-      const line = run.stdout.split('\n').find((text) => text.startsWith('booking API on '));
-      if (line) resolve(line);
-    };
-    child.stdout.on('data', check);
-    run.exited.then(({ code, signal }) => {
-      reject(new Error(`server exited (code ${code}, signal ${signal}) before it listened; ${output()}`));
-    }, reject);
-  }), STARTUP_MS, 'the server to listen').catch((error) => {
-    child.kill('SIGKILL');
-    throw new Error(`${error.message}; ${output()}`);
-  });
-  run.listening.catch(() => {});
-
-  run.stop = async () => {
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGTERM');
     try {
-      return await within(run.exited, EXIT_MS, 'the server to stop');
+      await within(run.exited, 'the server to stop');
     } catch (error) {
       child.kill('SIGKILL');
       throw error;
     }
-  };
+  });
   return run;
-};
+}
 
 const freePort = async () => {
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
+  const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address();
   probe.close();
@@ -106,48 +97,40 @@ const freePort = async () => {
   return port;
 };
 
-test('the server exits with an error for an invalid PORT', async () => {
+const assertOneLineError = (run, pattern, value) => {
+  assert.match(run.stderr, pattern, value);
+  assert.equal(run.stderr.trim().split('\n').length, 1, `${value}: ${run.stderr}`);
+  assert.equal(run.stdout, '', value);
+};
+
+test('the server exits with an error for an invalid PORT', async (t) => {
   for (const value of ['0', '-1', '3000.5', '65536', 'abc', '1e3', '0x10']) {
-    const run = start({ PORT: value });
-    const { code } = await within(run.exited, EXIT_MS, `exit for PORT=${value}`);
-    assert.equal(code, 1, value);
-    assert.match(run.stderr, /^Invalid PORT .*1 to 65535/, value);
-    assert.equal(run.stderr.trim().split('\n').length, 1, value);
-    assert.equal(run.stdout, '', value);
+    const run = startServer(t, { PORT: value });
+    assert.equal(await within(run.exited, `exit for PORT=${value}`), 1, value);
+    assertOneLineError(run, /^Invalid PORT .*1 to 65535/, value);
   }
 });
 
-test('the printed address is the one that accepts connections', async () => {
+test('the printed address is the one that accepts connections', async (t) => {
   const port = await freePort();
-  const run = start({ PORT: ` ${port} ` });
-  try {
-    assert.equal(await run.listening, `booking API on http://127.0.0.1:${port}`);
-    const response = await within(fetch(`http://127.0.0.1:${port}/health`), EXIT_MS, 'the health check');
-    assert.equal(response.status, 200);
-  } finally {
-    await run.stop();
-  }
+  const run = startServer(t, { PORT: ` ${port} ` });
+  assert.equal(await run.listening(), `booking API on http://127.0.0.1:${port}`);
+  const response = await within(fetch(`http://127.0.0.1:${port}/health`), 'the health check');
+  assert.equal(response.status, 200);
 });
 
-test('a port that is already in use gives a one-line error and exit code 1', async () => {
-  const busy = createServer();
-  busy.listen(0, '127.0.0.1');
+test('a port that is already in use gives a one-line error and exit code 1', async (t) => {
+  const busy = createServer().listen(0, '127.0.0.1');
+  t.after(() => busy.close());
   await once(busy, 'listening');
   const { port } = busy.address();
-  const run = start({ PORT: String(port) });
-  try {
-    const { code } = await within(run.exited, EXIT_MS, 'the exit of a server on a busy port');
-    assert.equal(code, 1);
-    assert.equal(run.stdout, '');
-    assert.match(run.stderr, new RegExp(`^Cannot listen on 127\\.0\\.0\\.1:${port}: `));
-    assert.equal(run.stderr.trim().split('\n').length, 1);
-  } finally {
-    run.child.kill('SIGKILL');
-    busy.close();
-  }
+
+  const run = startServer(t, { PORT: String(port) });
+  assert.equal(await within(run.exited, 'the exit of a server on a busy port'), 1);
+  assertOneLineError(run, new RegExp(`^Cannot listen on 127\\.0\\.0\\.1:${port}: `), String(port));
 });
 
-test('a server that exits early is reported with its output', async () => {
-  const run = start({ PORT: '0' });
-  await assert.rejects(run.listening, /exited \(code 1.*before it listened.*Invalid PORT/s);
+test('a server that exits early is reported with its output', async (t) => {
+  const run = startServer(t, { PORT: '0' });
+  await assert.rejects(run.listening(), /exited with code 1 before it listened.*Invalid PORT/s);
 });

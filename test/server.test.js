@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { after, before, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from '../src/server.js';
 
 const app = createApp();
@@ -837,4 +838,114 @@ test('GET /bookings keeps accepting from or to on its own', async () => {
   assert.equal((await ok.json()).length, 1);
   const fromOnly = await fetch(`${base}/bookings?room=Avail-Cut&from=2027-07-02T12:00:00Z`);
   assert.equal(fromOnly.status, 200);
+});
+
+// GET /rooms. Each test starts its own app, so the room list is exactly what that test booked.
+async function withFreshApp(run) {
+  const fresh = createApp();
+  fresh.listen(0, '127.0.0.1');
+  await once(fresh, 'listening');
+  try {
+    await run(`http://127.0.0.1:${fresh.address().port}`);
+  } finally {
+    fresh.closeAllConnections();
+    await new Promise((resolve) => fresh.close(resolve));
+  }
+}
+
+const bookAt = (base, room, day, hour) => fetch(`${base}/bookings`, {
+  method: 'POST',
+  body: JSON.stringify({
+    room,
+    title: 'Room list',
+    start: `2027-06-${day}T${hour}:00:00+09:00`,
+    end: `2027-06-${day}T${String(Number(hour) + 1).padStart(2, '0')}:00:00+09:00`,
+  }),
+});
+
+test('GET /rooms answers an empty list when nothing is booked', async () => {
+  await withFreshApp(async (base) => {
+    const response = await fetch(`${base}/rooms`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.deepEqual(await response.json(), { rooms: [] });
+  });
+});
+
+test('GET /rooms counts confirmed and cancelled bookings and sorts by room key', async () => {
+  await withFreshApp(async (base) => {
+    const beta = await (await bookAt(base, 'Beta', '01', '09')).json();
+    await fetch(`${base}/bookings/${beta.booking.id}`, { method: 'DELETE' });
+    await bookAt(base, 'Beta', '02', '09');
+    await bookAt(base, 'alpha', '03', '09');
+    await sleep(5); // the earlier booking must get the earlier createdAt, so "alpha" is the name shown
+    await bookAt(base, ' ALPHA ', '04', '09');
+    const gone = await (await bookAt(base, 'Gamma', '05', '09')).json();
+    await fetch(`${base}/bookings/${gone.booking.id}`, { method: 'DELETE' });
+
+    const rooms = async (query) => (await (await fetch(`${base}/rooms${query}`)).json()).rooms;
+    // Sorted by room key: "alpha" < "beta" < "gamma". Beta is named after its earliest booking.
+    assert.deepEqual(await rooms(''), [
+      { room: 'alpha', confirmed: 2, cancelled: 0 },
+      { room: 'Beta', confirmed: 1, cancelled: 1 },
+    ]);
+    assert.deepEqual(await rooms('?includeCancelled=true'), [
+      { room: 'alpha', confirmed: 2, cancelled: 0 },
+      { room: 'Beta', confirmed: 1, cancelled: 1 },
+      { room: 'Gamma', confirmed: 0, cancelled: 1 },
+    ]);
+  });
+});
+
+test('GET /rooms includes cancelled-only rooms only for includeCancelled=true, exactly', async () => {
+  await withFreshApp(async (base) => {
+    const only = await (await bookAt(base, 'Cancelled Room', '06', '09')).json();
+    await fetch(`${base}/bookings/${only.booking.id}`, { method: 'DELETE' });
+    for (const query of ['', '?includeCancelled=1', '?includeCancelled=false', '?includeCancelled=TRUE']) {
+      assert.deepEqual((await (await fetch(`${base}/rooms${query}`)).json()).rooms, [], query);
+    }
+    assert.deepEqual((await (await fetch(`${base}/rooms?includeCancelled=true`)).json()).rooms, [
+      { room: 'Cancelled Room', confirmed: 0, cancelled: 1 },
+    ]);
+  });
+});
+
+test('GET /rooms keeps the room name when includeCancelled is switched on', async () => {
+  await withFreshApp(async (base) => {
+    // The earlier booking is cancelled and written as "Lab"; the later confirmed one is "lab".
+    const first = await (await bookAt(base, 'Lab', '07', '09')).json();
+    await sleep(5);
+    await bookAt(base, 'lab', '07', '11');
+    await fetch(`${base}/bookings/${first.booking.id}`, { method: 'DELETE' });
+    const names = async (query) => (await (await fetch(`${base}/rooms${query}`)).json()).rooms;
+    assert.deepEqual(await names(''), [{ room: 'Lab', confirmed: 1, cancelled: 1 }]);
+    assert.deepEqual(await names('?includeCancelled=true'), [{ room: 'Lab', confirmed: 1, cancelled: 1 }]);
+  });
+});
+
+test('GET /rooms ignores room, from, to and other parameters', async () => {
+  await withFreshApp(async (base) => {
+    await bookAt(base, 'Ignored Params', '08', '09');
+    const plain = await (await fetch(`${base}/rooms`)).json();
+    for (const query of ['?room=Nope', '?from=not-a-time&to=', '?room=A&room=B&foo=bar']) {
+      const response = await fetch(`${base}/rooms${query}`);
+      assert.equal(response.status, 200, query);
+      assert.deepEqual(await response.json(), plain, query);
+    }
+  });
+});
+
+test('/rooms accepts only GET; other methods and sub-paths get the usual 404 JSON', async () => {
+  await withFreshApp(async (base) => {
+    for (const method of ['POST', 'PATCH', 'DELETE', 'PUT']) {
+      const response = await fetch(`${base}/rooms`, { method, body: method === 'POST' ? '{}' : undefined });
+      assert.equal(response.status, 404, method);
+      assert.deepEqual(await response.json(), { error: 'not found' }, method);
+    }
+    const head = await fetch(`${base}/rooms`, { method: 'HEAD' });
+    assert.equal(head.status, 404);
+    const sub = await fetch(`${base}/rooms/anything`);
+    assert.equal(sub.status, 404);
+    assert.deepEqual(await sub.json(), { error: 'not found' });
+  });
 });

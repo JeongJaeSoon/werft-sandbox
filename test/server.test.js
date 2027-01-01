@@ -736,3 +736,105 @@ test('/bookings/:id.ics does not answer as the JSON booking', async () => {
   const text = await (await fetch(`${base}/bookings/${kept.id}.ics`)).text();
   assert.throws(() => JSON.parse(text));
 });
+
+// GET /availability: free slots of one room, same room key and confirmed-only rules as the list.
+const availability = (query) => fetch(`${base}/availability?${query}`);
+const bookSlot = async (room, start, end) => (await (await post(JSON.stringify({
+  room,
+  title: 'Availability',
+  start,
+  end,
+}))).json()).booking;
+
+test('GET /availability returns the whole range as one slot when the room has no bookings', async () => {
+  const response = await availability('room=Avail-Empty&from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00Z');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/json');
+  assert.deepEqual(await response.json(), {
+    room: 'Avail-Empty',
+    from: '2027-07-01T10:00:00.000Z',
+    to: '2027-07-01T14:00:00.000Z',
+    slots: [{ start: '2027-07-01T10:00:00.000Z', end: '2027-07-01T14:00:00.000Z' }],
+  });
+});
+
+test('GET /availability cuts bookings at the range edges and leaves the gaps', async () => {
+  await bookSlot('Avail-Cut', '2027-07-02T09:00:00Z', '2027-07-02T11:00:00Z');
+  await bookSlot('Avail-Cut', '2027-07-02T13:00:00Z', '2027-07-02T14:00:00Z');
+  await bookSlot('Avail-Cut', '2027-07-02T20:00:00Z', '2027-07-02T21:00:00Z'); // outside the range
+  const body = await (await availability('room=Avail-Cut&from=2027-07-02T10:00:00Z&to=2027-07-02T15:00:00Z')).json();
+  assert.deepEqual(body.slots, [
+    { start: '2027-07-02T11:00:00.000Z', end: '2027-07-02T13:00:00.000Z' },
+    { start: '2027-07-02T14:00:00.000Z', end: '2027-07-02T15:00:00.000Z' },
+  ]);
+});
+
+test('GET /availability answers an empty slot list when the range is full', async () => {
+  await bookSlot('Avail-Full', '2027-07-03T10:00:00Z', '2027-07-03T12:00:00Z');
+  await bookSlot('Avail-Full', '2027-07-03T12:00:00Z', '2027-07-03T14:00:00Z');
+  const body = await (await availability('room=Avail-Full&from=2027-07-03T10:30:00Z&to=2027-07-03T13:00:00Z')).json();
+  assert.deepEqual(body.slots, []);
+});
+
+test('GET /availability matches the room like the list does and ignores other rooms and cancelled bookings', async () => {
+  const mine = await bookSlot('Avail-Key', '2027-07-04T10:00:00Z', '2027-07-04T11:00:00Z');
+  await bookSlot('Avail-Other', '2027-07-04T11:00:00Z', '2027-07-04T12:00:00Z');
+  const cancelled = await bookSlot('Avail-Key', '2027-07-04T12:00:00Z', '2027-07-04T13:00:00Z');
+  await fetch(`${base}/bookings/${cancelled.id}`, { method: 'DELETE' });
+
+  const range = 'from=2027-07-04T09:00:00Z&to=2027-07-04T14:00:00Z';
+  const expected = [
+    { start: '2027-07-04T09:00:00.000Z', end: '2027-07-04T10:00:00.000Z' },
+    { start: '2027-07-04T11:00:00.000Z', end: '2027-07-04T14:00:00.000Z' },
+  ];
+  for (const room of ['Avail-Key', 'avail-key', '%20AVAIL-KEY%20']) {
+    const body = await (await availability(`room=${room}&${range}`)).json();
+    assert.deepEqual(body.slots, expected, room);
+  }
+  // Cancelled bookings never block, so asking for them changes nothing. The booking itself still exists.
+  const withCancelled = await (await availability(`room=Avail-Key&${range}&includeCancelled=true`)).json();
+  assert.deepEqual(withCancelled.slots, expected);
+  assert.equal((await (await fetch(`${base}/bookings/${mine.id}`)).json()).status, 'confirmed');
+});
+
+test('GET /availability returns the room as written (trimmed), with UTC times for any offset', async () => {
+  const body = await (await availability('room=%20Avail-Offset%20&from=2027-07-05T19:00:00%2B09:00&to=2027-07-05T21:00:00%2B09:00')).json();
+  assert.equal(body.room, 'Avail-Offset');
+  assert.equal(body.from, '2027-07-05T10:00:00.000Z');
+  assert.equal(body.to, '2027-07-05T12:00:00.000Z');
+});
+
+test('GET /availability answers 400 as JSON for missing, repeated, empty or invalid parameters', async () => {
+  const cases = {
+    'from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00Z': /room is required/,
+    'room=A&to=2027-07-01T14:00:00Z': /from is required/,
+    'room=A&from=2027-07-01T10:00:00Z': /to is required/,
+    'room=A&room=B&from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00Z': /room may be given only once/,
+    'room=%20&from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00Z': /room must not be empty/,
+    'room=A&from=&to=2027-07-01T14:00:00Z': /from must not be empty/,
+    'room=A&from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00': /to must be an ISO 8601/,
+    'room=A&from=2027-07-01T10:00:00+09:00&to=2027-07-01T14:00:00Z': /from must be an ISO 8601/, // "+" is read as a space
+    'room=A&from=2027-07-01T10:00:00Z&to=2027-07-01T10:00:00Z': /to must be after from/,
+    'room=A&from=2027-07-01T14:00:00Z&to=2027-07-01T10:00:00Z': /to must be after from/,
+  };
+  for (const [query, message] of Object.entries(cases)) {
+    const response = await availability(query);
+    assert.equal(response.status, 400, query);
+    assert.equal(response.headers.get('content-type'), 'application/json', query);
+    assert.match((await response.json()).error, message, query);
+  }
+});
+
+test('GET /availability accepts only GET; other methods get the usual 404', async () => {
+  const response = await fetch(`${base}/availability?room=A&from=2027-07-01T10:00:00Z&to=2027-07-01T14:00:00Z`, { method: 'POST' });
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: 'not found' });
+});
+
+test('GET /bookings keeps accepting from or to on its own', async () => {
+  const ok = await fetch(`${base}/bookings?room=Avail-Cut&to=2027-07-02T12:00:00Z`);
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).length, 1);
+  const fromOnly = await fetch(`${base}/bookings?room=Avail-Cut&from=2027-07-02T12:00:00Z`);
+  assert.equal(fromOnly.status, 200);
+});

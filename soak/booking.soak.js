@@ -106,6 +106,40 @@ async function round(stats) {
         );
       }
     }
+    await checkAvailability();
+  }
+
+  // GET /availability must match the model checked another way: every half hour of [from, to) is
+  // free unless a confirmed booking of that room covers it, and neighbouring free half hours merge
+  // into one slot. All times here are half-hour aligned, so that check is exact. Some queries use
+  // a padded, lower-case room name to check the room key as well.
+  const TICK = HOUR / 2;
+  const RANGES = [[0, 3], [5, 12], [20, 60], [0, 300]];
+  async function checkAvailability() {
+    for (const room of ROOMS) {
+      for (const [fromHour, toHour] of RANGES) {
+        const from = FIRST + fromHour * HOUR;
+        const to = FIRST + toHour * HOUR;
+        const query = `room=%20${room.toLowerCase()}%20&from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`;
+        const body = await call('GET', `/availability?${query}`, undefined, 200);
+        assert.equal(body.room, room.toLowerCase());
+        const covered = (t) => [...model.values()].some(
+          (item) =>
+            item.status === 'confirmed' &&
+            key(item.room) === key(room) &&
+            Date.parse(item.start) <= t &&
+            t < Date.parse(item.end),
+        );
+        const expected = [];
+        for (let t = from; t < to; t += TICK) {
+          if (covered(t)) continue;
+          const last = expected.at(-1);
+          if (last && Date.parse(last.end) === t) last.end = new Date(t + TICK).toISOString();
+          else expected.push({ start: new Date(t).toISOString(), end: new Date(t + TICK).toISOString() });
+        }
+        assert.deepEqual(body.slots, expected, `availability of ${room} from ${fromHour}h to ${toHour}h`);
+      }
+    }
   }
 
   // Successful updates change the model; failed ones must leave the server as it was.

@@ -10,6 +10,8 @@ Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to 
 
 ## Quick start
 
+The whole setup takes a minute.
+
 You need two terminals: one keeps the server running, the other sends the requests.
 
 **Terminal 1: start the server.** It keeps running until you stop it with Ctrl+C.

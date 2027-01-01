@@ -10,6 +10,8 @@ Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to 
 
 The server has no runtime dependencies.
 
+Windows works too.
+
 ## Quick start
 
 The whole setup takes a minute.

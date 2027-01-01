@@ -6,7 +6,7 @@ Bookings are kept in memory and are lost on restart. The server listens on 127.0
 
 ## Requirements
 
-Node.js 22.9 or newer. There are no dependencies to install. The examples below use `curl`.
+Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to install. The examples below use `curl`.
 
 ## Quick start
 

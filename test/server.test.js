@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { connect } from 'node:net';
 import { after, before, test } from 'node:test';
 import { createApp } from '../src/server.js';
 
@@ -508,4 +509,42 @@ test('refuses to start with an invalid sender', () => {
   for (const from of ['no-at-sign', 'a b@example.com', 'a@example.com\r\nBcc: x@example.com', 'a@b@c', 'a\x00@example.com', '@example.com', 'a@']) {
     assert.throws(() => createApp({ from }), /invalid MAIL_FROM/, JSON.stringify(from));
   }
+});
+
+test('JSON answers carry no-store and nosniff headers', async () => {
+  for (const response of [
+    await fetch(`${base}/health`),
+    await fetch(`${base}/bookings`),
+    await post('not json'),
+    await fetch(`${base}/nowhere`),
+  ]) {
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  }
+});
+
+test('other paths and methods keep answering 404', async () => {
+  for (const [method, path] of [['DELETE', '/bookings'], ['POST', '/health'], ['HEAD', '/bookings'], ['POST', '/bookings/x'], ['GET', '/']]) {
+    const response = await fetch(`${base}${path}`, { method });
+    assert.equal(response.status, 404, `${method} ${path}`);
+    assert.equal(response.headers.get('allow'), null);
+  }
+});
+
+test('a declared body length over the limit is refused with 413', async () => {
+  const response = await post('x'.repeat(10_001));
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: 'request body is too large' });
+  assert.equal((await post('x'.repeat(10_000))).status, 400);
+});
+
+test('a request target that is not a path gets 400, not 500', async () => {
+  const { port } = app.address();
+  const socket = connect(port, '127.0.0.1');
+  socket.end('GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+  let raw = '';
+  for await (const chunk of socket) raw += chunk;
+  assert.match(raw, /^HTTP\/1\.1 400 /);
+  assert.match(raw, /"error":"invalid request URL"/);
 });

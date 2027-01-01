@@ -7,6 +7,9 @@ import { hasControlChars } from './text.js';
 const MAX_BODY_BYTES = 10_000;
 
 async function readJson(request) {
+  // A declared length over the limit is refused before any of the body is read.
+  const declared = Number(request.headers['content-length']);
+  if (declared > MAX_BODY_BYTES) throw new BookingError(413, 'request body is too large');
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
@@ -82,7 +85,11 @@ function parseListQuery(searchParams) {
   return { includeCancelled, room: rooms[0], from, to };
 }
 
-const JSON_HEADERS = { 'content-type': 'application/json' };
+const JSON_HEADERS = {
+  'content-type': 'application/json',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+};
 const CSV_HEADERS = {
   'content-type': 'text/csv; charset=utf-8',
   'content-disposition': 'attachment; filename="bookings.csv"',
@@ -101,7 +108,14 @@ export function createApp({
   timeZone = resolveTimeZone(timeZone);
 
   async function route(request) {
-    const { pathname, searchParams } = new URL(request.url, 'http://localhost');
+    let url;
+    try {
+      url = new URL(request.url, 'http://localhost');
+    } catch {
+      // For example a request target of "//": not a path this API can route.
+      throw new BookingError(400, 'invalid request URL');
+    }
+    const { pathname, searchParams } = url;
     if (pathname === '/health' && (request.method === 'GET' || request.method === 'HEAD')) return [200, { ok: true }];
     if (pathname === '/bookings.csv' && request.method === 'GET') {
       return [200, bookingsToCsv(store.list(parseListQuery(searchParams))), CSV_HEADERS];

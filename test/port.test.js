@@ -50,7 +50,7 @@ function startServer(t, env) {
     env: { ...process.env, PORT: undefined, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const run = { stdout: '', stderr: '' };
+  const run = { stdout: '', stderr: '', kill: (signal) => child.kill(signal) };
   child.stdout.on('data', (chunk) => { run.stdout += chunk; });
   child.stderr.on('data', (chunk) => { run.stderr += chunk; });
   run.exited = new Promise((resolve, reject) => {
@@ -133,4 +133,15 @@ test('a port that is already in use gives a one-line error and exit code 1', asy
 test('a server that exits early is reported with its output', async (t) => {
   const run = startServer(t, { PORT: '0' });
   await assert.rejects(run.listening(), /exited with code 1 before it listened.*Invalid PORT/s);
+});
+
+test('SIGTERM and SIGINT stop the server cleanly with exit code 0', async (t) => {
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    const port = await freePort();
+    const run = startServer(t, { PORT: String(port) });
+    await run.listening();
+    run.kill(signal);
+    assert.equal(await within(run.exited, `exit after ${signal}`), 0, signal);
+    assert.match(run.stdout, new RegExp(`${signal} received, shutting down`));
+  }
 });

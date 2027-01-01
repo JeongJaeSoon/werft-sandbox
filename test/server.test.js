@@ -548,3 +548,131 @@ test('a request target that is not a path gets 400, not 500', async () => {
   assert.match(raw, /^HTTP\/1\.1 400 /);
   assert.match(raw, /"error":"invalid request URL"/);
 });
+
+const ICS_CRLF = '\r\n';
+const unfoldIcs = (text) => text.replace(/\r\n[ \t]/g, '');
+const bookIcs = async (room, title = 'ICS test', hour = 14) => (await (await post(JSON.stringify({
+  room,
+  title,
+  start: `2027-06-01T${String(hour).padStart(2, '0')}:00:00+09:00`,
+  end: `2027-06-01T${String(hour + 1).padStart(2, '0')}:00:00+09:00`,
+}))).json()).booking;
+
+test('GET /bookings.ics sends an iCalendar download with safe headers', async () => {
+  const kept = await bookIcs('Ics-A', 'Kept, "quoted"; yes', 14);
+  const response = await fetch(`${base}/bookings.ics?room=ics-a`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/calendar; charset=utf-8');
+  assert.equal(response.headers.get('content-disposition'), 'attachment; filename="bookings.ics"');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  const text = await response.text();
+  assert.ok(text.startsWith(`BEGIN:VCALENDAR${ICS_CRLF}VERSION:2.0${ICS_CRLF}`));
+  assert.ok(text.endsWith(`END:VCALENDAR${ICS_CRLF}`));
+  for (const line of text.split(ICS_CRLF)) assert.ok(Buffer.byteLength(line) <= 75);
+  const lines = unfoldIcs(text).split(ICS_CRLF);
+  assert.ok(lines.includes(`UID:${kept.id}@study-meetup-booking.invalid`));
+  assert.ok(lines.includes('DTSTART:20270601T050000Z'));
+  assert.ok(lines.includes('DTEND:20270601T060000Z'));
+  assert.ok(lines.includes('SUMMARY:Kept\\, "quoted"\\; yes'));
+  assert.ok(lines.includes('LOCATION:Ics-A'));
+  assert.ok(lines.includes('STATUS:CONFIRMED'));
+  assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
+});
+
+test('GET /bookings.ics leaves out cancelled bookings unless includeCancelled=true', async () => {
+  const kept = await bookIcs('Ics-B', 'Kept', 10);
+  const gone = await bookIcs('Ics-B', 'Gone', 12);
+  await fetch(`${base}/bookings/${gone.id}`, { method: 'DELETE' });
+
+  const byDefault = unfoldIcs(await (await fetch(`${base}/bookings.ics?room=Ics-B`)).text());
+  assert.ok(byDefault.includes(`UID:${kept.id}@study-meetup-booking.invalid`));
+  assert.ok(!byDefault.includes(`UID:${gone.id}@`));
+
+  const all = unfoldIcs(await (await fetch(`${base}/bookings.ics?room=Ics-B&includeCancelled=true`)).text());
+  assert.ok(all.includes(`UID:${gone.id}@study-meetup-booking.invalid${ICS_CRLF}DTSTAMP:`));
+  assert.ok(all.includes(`STATUS:CANCELLED${ICS_CRLF}END:VEVENT`));
+
+  const notExactly = unfoldIcs(await (await fetch(`${base}/bookings.ics?room=Ics-B&includeCancelled=1`)).text());
+  assert.ok(!notExactly.includes(`UID:${gone.id}@`));
+});
+
+test('GET /bookings.ics takes the same range and room checks as the list', async () => {
+  const early = await bookIcs('Ics-C', 'Early', 14); // 05:00Z-06:00Z
+  const late = await bookIcs('Ics-C', 'Late', 15); // 06:00Z-07:00Z
+  const uids = (text) => unfoldIcs(text).split(ICS_CRLF).filter((line) => line.startsWith('UID:'));
+
+  // A booking that only touches the edge of the range is left out.
+  const touching = uids(await (await fetch(`${base}/bookings.ics?room=ics-c&from=2027-06-01T06:00:00Z&to=2027-06-01T08:00:00Z`)).text());
+  assert.deepEqual(touching, [`UID:${late.id}@study-meetup-booking.invalid`]);
+  const before = uids(await (await fetch(`${base}/bookings.ics?room=ics-c&to=2027-06-01T05:00:00Z`)).text());
+  assert.deepEqual(before, []);
+
+  // Same order as GET /bookings.
+  const json = await (await fetch(`${base}/bookings?room=ics-c`)).json();
+  const ics = uids(await (await fetch(`${base}/bookings.ics?room=ics-c`)).text());
+  assert.deepEqual(ics, json.map((item) => `UID:${item.id}@study-meetup-booking.invalid`));
+  assert.equal(json[0].id, early.id);
+});
+
+test('GET /bookings.ics answers a bad query with a JSON 400', async () => {
+  for (const query of ['room=', 'room=a&room=b', 'from=2027-06-01', 'from=2027-06-02T00:00:00Z&to=2027-06-01T00:00:00Z']) {
+    const response = await fetch(`${base}/bookings.ics?${query}`);
+    assert.equal(response.status, 400, query);
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.ok((await response.json()).error);
+  }
+});
+
+test('/bookings.ics accepts only GET', async () => {
+  for (const method of ['POST', 'PATCH', 'DELETE']) {
+    const response = await fetch(`${base}/bookings.ics`, { method });
+    assert.equal(response.status, 404, method);
+    assert.equal(response.headers.get('content-type'), 'application/json');
+  }
+});
+
+test('GET /bookings.ics folds a long Korean title within 75 octets', async () => {
+  await bookIcs('Ics-D', '가'.repeat(200), 10);
+  const text = await (await fetch(`${base}/bookings.ics?room=Ics-D`)).text();
+  for (const line of text.split(ICS_CRLF)) {
+    assert.ok(Buffer.byteLength(line) <= 75, `line too long: ${line}`);
+    assert.equal(line.includes('�'), false);
+  }
+  assert.ok(unfoldIcs(text).includes(`SUMMARY:${'가'.repeat(200)}${ICS_CRLF}`));
+});
+
+test('GET /bookings/:id.ics returns one booking as an iCalendar file', async () => {
+  const kept = await bookIcs('Ics-E', 'One', 10);
+  const response = await fetch(`${base}/bookings/${kept.id}.ics`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/calendar; charset=utf-8');
+  assert.equal(response.headers.get('content-disposition'), 'attachment; filename="booking.ics"');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  const lines = unfoldIcs(await response.text()).split(ICS_CRLF);
+  assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
+  assert.ok(lines.includes(`UID:${kept.id}@study-meetup-booking.invalid`));
+  assert.ok(lines.includes('STATUS:CONFIRMED'));
+});
+
+test('GET /bookings/:id.ics still returns a cancelled booking, marked CANCELLED', async () => {
+  const gone = await bookIcs('Ics-F', 'Gone', 10);
+  await fetch(`${base}/bookings/${gone.id}`, { method: 'DELETE' });
+  const response = await fetch(`${base}/bookings/${gone.id}.ics`);
+  assert.equal(response.status, 200);
+  assert.ok((await response.text()).includes(`STATUS:CANCELLED${ICS_CRLF}`));
+});
+
+test('GET /bookings/:id.ics answers 404 as JSON for an unknown id', async () => {
+  const response = await fetch(`${base}/bookings/00000000-0000-4000-8000-000000000000.ics`);
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('content-type'), 'application/json');
+  assert.deepEqual(await response.json(), { error: 'booking not found' });
+});
+
+test('/bookings/:id.ics does not answer as the JSON booking', async () => {
+  const kept = await bookIcs('Ics-G', 'Not json', 10);
+  const text = await (await fetch(`${base}/bookings/${kept.id}.ics`)).text();
+  assert.throws(() => JSON.parse(text));
+});

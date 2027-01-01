@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { bookingsToCsv } from './csv.js';
+import { bookingsToIcs } from './ics.js';
 import { confirmationMail } from './mail.js';
 import { BookingError, createStore, parseTime } from './store.js';
 import { hasControlChars } from './text.js';
@@ -96,6 +97,14 @@ const CSV_HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
 };
+// The file name is fixed here, never built from the request.
+const ICS_HEADERS = {
+  'content-type': 'text/calendar; charset=utf-8',
+  'content-disposition': 'attachment; filename="bookings.ics"',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+};
+const ICS_ITEM_HEADERS = { ...ICS_HEADERS, 'content-disposition': 'attachment; filename="booking.ics"' };
 
 export function createApp({
   store = createStore(),
@@ -120,6 +129,10 @@ export function createApp({
     if (pathname === '/bookings.csv' && request.method === 'GET') {
       return [200, bookingsToCsv(store.list(parseListQuery(searchParams))), CSV_HEADERS];
     }
+    // Shared with GET /bookings.csv: the same bookings, order and query checks.
+    if (pathname === '/bookings.ics' && request.method === 'GET') {
+      return [200, bookingsToIcs(store.list(parseListQuery(searchParams))), ICS_HEADERS];
+    }
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];
       if (request.method === 'POST') {
@@ -127,6 +140,13 @@ export function createApp({
         const mail = confirmationMail(booking, { from, timeZone });
         return [201, { booking: toJson(booking), mail }];
       }
+    }
+    // Must come before the generic /bookings/:id match, which would otherwise read "<id>.ics" as an id.
+    const icsMatch = pathname.match(/^\/bookings\/([^/]+)\.ics$/);
+    if (icsMatch && request.method === 'GET') {
+      const booking = store.get(icsMatch[1]);
+      if (!booking) throw new BookingError(404, 'booking not found');
+      return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
     }
     const match = pathname.match(/^\/bookings\/([^/]+)$/);
     if (match && request.method === 'GET') {

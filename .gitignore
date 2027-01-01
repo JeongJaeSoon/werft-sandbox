@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Local environment (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Logs and coverage
+*.log
+npm-debug.log*
+coverage/
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/

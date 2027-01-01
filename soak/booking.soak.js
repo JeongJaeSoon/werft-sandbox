@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from '../src/server.js';
+import { createStore } from '../src/store.js';
 
+// SOAK_PERSIST=1 runs the same checks with a DATA_FILE in a temporary directory and restarts the
+// server from that file between the phases of every round, so restored data is checked too.
+const PERSIST = ['1', 'true'].includes(process.env.SOAK_PERSIST ?? '');
 const SOAK_MS = 120_000;
 const ROOMS = ['A', 'B', 'C'];
 const SLOTS = 20;
@@ -21,10 +28,33 @@ const slot = (room, index, offset = 0) => ({
 });
 
 async function round(stats) {
-  const app = createApp();
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
-  const base = `http://127.0.0.1:${app.address().port}`;
+  const dir = PERSIST ? fs.mkdtempSync(path.join(os.tmpdir(), 'booking-soak-')) : undefined;
+  const dataFile = dir && path.join(dir, 'bookings.json');
+  let app;
+  let base;
+
+  async function start() {
+    app = createApp({ store: createStore({ dataFile }) });
+    app.listen(0, '127.0.0.1');
+    await once(app, 'listening');
+    base = `http://127.0.0.1:${app.address().port}`;
+  }
+
+  async function stop() {
+    app.closeAllConnections();
+    await new Promise((resolve) => app.close(resolve));
+  }
+
+  // Stops the server and starts a new one from the data file; the model must still match.
+  async function restart() {
+    if (!PERSIST) return;
+    await stop();
+    assert.deepEqual(fs.readdirSync(dir), ['bookings.json'], 'no temporary file is left behind');
+    await start();
+    await checkState();
+  }
+
+  await start();
 
   async function call(method, path, body, expected) {
     const response = await fetch(base + path, { method, body: body && JSON.stringify(body) });
@@ -100,6 +130,7 @@ async function round(stats) {
       }
     }
     await checkState();
+    await restart();
 
     // Updates, mixed with more creating and cancelling. Every case works on its own booking
     // or on a neighbour that no other case has touched yet.
@@ -168,9 +199,10 @@ async function round(stats) {
       }
     }
     await checkState();
+    await restart();
   } finally {
-    app.closeAllConnections();
-    app.close();
+    await stop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

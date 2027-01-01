@@ -1,0 +1,105 @@
+import { randomBytes } from 'node:crypto';
+import nodeFs from 'node:fs';
+import path from 'node:path';
+
+export const FORMAT_VERSION = 1;
+
+// Thrown when saving fails. It is not a BookingError, so the server logs it and answers
+// `500 internal error` without the details.
+export class StorageError extends Error {}
+
+// Checks a `DATA_FILE` setting once at startup and returns `{ load, save }`.
+// `load()` returns the stored bookings (an empty array when the file does not exist yet) and
+// throws a plain Error when the file cannot be read or is not `{ version: 1, bookings: [...] }`.
+// `save(bookings)` writes the whole list synchronously and atomically: the data goes to a
+// temporary file in the same directory, is flushed with fsync and is then renamed over the
+// real file, so a crash leaves either the old or the new file, never half of one.
+// Only one server process may use a file at a time: there is no lock.
+// `fs` can be replaced in tests to make a step fail.
+export function createFileStorage(file, { fs = nodeFs } = {}) {
+  const target = path.resolve(file);
+  const directory = path.dirname(target);
+
+  let directoryStat;
+  try {
+    directoryStat = fs.statSync(directory);
+  } catch {
+    throw new Error(`DATA_FILE directory does not exist: ${directory}`);
+  }
+  if (!directoryStat.isDirectory()) {
+    throw new Error(`DATA_FILE parent is not a directory: ${directory}`);
+  }
+  try {
+    fs.accessSync(directory, nodeFs.constants.W_OK | nodeFs.constants.X_OK);
+  } catch {
+    throw new Error(`DATA_FILE directory is not writable: ${directory}`);
+  }
+  let targetStat = null;
+  try {
+    targetStat = fs.statSync(target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(`cannot read DATA_FILE ${target}: ${error.message}`);
+  }
+  if (targetStat) {
+    if (!targetStat.isFile()) throw new Error(`DATA_FILE is not a regular file: ${target}`);
+    try {
+      fs.accessSync(target, nodeFs.constants.R_OK | nodeFs.constants.W_OK);
+    } catch {
+      throw new Error(`DATA_FILE is not readable and writable: ${target}`);
+    }
+  }
+
+  function load() {
+    if (!targetStat) return [];
+    const text = fs.readFileSync(target, 'utf8');
+    if (text.length === 0) {
+      throw new Error(`DATA_FILE is empty (0 bytes), treating it as corrupt: ${target}`);
+    }
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(`DATA_FILE is not valid JSON: ${target}`);
+    }
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`DATA_FILE must hold an object with "version" and "bookings": ${target}`);
+    }
+    if (data.version !== FORMAT_VERSION) {
+      throw new Error(`DATA_FILE has unsupported version ${JSON.stringify(data.version)} (expected ${FORMAT_VERSION}): ${target}`);
+    }
+    if (!Array.isArray(data.bookings)) {
+      throw new Error(`DATA_FILE "bookings" must be an array: ${target}`);
+    }
+    return data.bookings;
+  }
+
+  function save(bookings) {
+    const temporary = path.join(
+      directory,
+      `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+    );
+    let descriptor;
+    try {
+      descriptor = fs.openSync(temporary, 'wx', 0o600);
+      fs.writeFileSync(descriptor, JSON.stringify({ version: FORMAT_VERSION, bookings }));
+      fs.fsyncSync(descriptor);
+      fs.closeSync(descriptor);
+      descriptor = undefined;
+      fs.renameSync(temporary, target);
+    } catch (error) {
+      if (descriptor !== undefined) {
+        try { fs.closeSync(descriptor); } catch { /* already failing */ }
+      }
+      try { fs.rmSync(temporary, { force: true }); } catch { /* nothing more to do */ }
+      throw new StorageError(`cannot save bookings to ${target}: ${error.message}`, { cause: error });
+    }
+    // Make the rename itself durable. Not every platform can fsync a directory, and the data is
+    // already in place by now, so a failure here is ignored.
+    try {
+      const directoryDescriptor = fs.openSync(directory, 'r');
+      try { fs.fsyncSync(directoryDescriptor); } finally { fs.closeSync(directoryDescriptor); }
+    } catch { /* best effort */ }
+  }
+
+  return { load, save };
+}

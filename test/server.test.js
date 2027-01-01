@@ -355,6 +355,66 @@ test('GET /bookings.csv neutralises formulas from titles', async () => {
   assert.ok(lines[1].includes(",'=1+1,"));
 });
 
+const csvRowFor = async (room) => {
+  const lines = await csvLines(await fetch(`${base}/bookings.csv?room=${encodeURIComponent(room)}`));
+  assert.equal(lines.length, 2);
+  return lines[1];
+};
+
+test('GET /bookings.csv keeps Korean text and emoji over HTTP', async () => {
+  const kept = await bookCsv('Csv-한글 🎉', '스터디 모임 🎉');
+  assert.equal(
+    await csvRowFor('Csv-한글 🎉'),
+    `${kept.id},Csv-한글 🎉,스터디 모임 🎉,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+});
+
+test('GET /bookings.csv quotes a room name with a comma and quotes', async () => {
+  const room = 'Csv-F, "big"';
+  const kept = await bookCsv(room, 'Plain');
+  assert.equal(
+    await csvRowFor(room),
+    `${kept.id},"Csv-F, ""big""",Plain,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+});
+
+test('GET /bookings.csv neutralises a room name that starts like a formula', async () => {
+  for (const [room, expected] of [['=Csv-G', "'=Csv-G"], ['@Csv-G', "'@Csv-G"], ['-Csv-G', "'-Csv-G"], ['+Csv-G', "'+Csv-G"]]) {
+    const kept = await bookCsv(room, 'Plain');
+    assert.equal(
+      await csvRowFor(room),
+      `${kept.id},${expected},Plain,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+    );
+  }
+});
+
+test('GET /bookings.csv shows a title changed by PATCH', async () => {
+  const kept = await bookCsv('Csv-H', 'Before');
+  const response = await patch(kept.id, JSON.stringify({ title: '바뀐 제목, "quoted" 🎉' }));
+  assert.equal(response.status, 200);
+  assert.equal(
+    await csvRowFor('Csv-H'),
+    `${kept.id},Csv-H,"바뀐 제목, ""quoted"" 🎉",2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+  const second = await patch(kept.id, JSON.stringify({ title: '=1+1' }));
+  assert.equal(second.status, 200);
+  assert.equal(
+    await csvRowFor('Csv-H'),
+    `${kept.id},Csv-H,'=1+1,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+});
+
+test('GET /bookings.csv shows a room changed by PATCH', async () => {
+  const kept = await bookCsv('Csv-I', 'Moved');
+  const response = await patch(kept.id, JSON.stringify({ room: '=Csv-J, "new"' }));
+  assert.equal(response.status, 200);
+  assert.equal((await csvLines(await fetch(`${base}/bookings.csv?room=Csv-I`))).length, 1);
+  assert.equal(
+    await csvRowFor('=Csv-J, "new"'),
+    `${kept.id},"'=Csv-J, ""new""",Moved,2027-05-01T05:00:00.000Z,2027-05-01T06:00:00.000Z,confirmed,${kept.createdAt}`,
+  );
+});
+
 test('GET /bookings.csv answers a bad room with a JSON 400', async () => {
   for (const query of ['room=', 'room=%20%20', 'room=a&room=b']) {
     const response = await fetch(`${base}/bookings.csv?${query}`);

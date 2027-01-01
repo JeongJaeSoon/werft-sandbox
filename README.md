@@ -8,7 +8,7 @@ By default bookings are kept in memory and are lost on restart; set `DATA_FILE` 
 
 Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to install. The examples below use `curl`. No build step is needed.
 
-Only curl is needed to try it.
+Only curl is needed to try it. (no other tools)
 
 ## Quick start
 

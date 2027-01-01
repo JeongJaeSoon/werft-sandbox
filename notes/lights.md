@@ -1,1 +1,1 @@
-Please trun off the lights when you leave.
+Please turn off the lights when you leave.

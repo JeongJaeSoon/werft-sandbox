@@ -427,17 +427,53 @@ test('list() combines the range with room and includeCancelled', () => {
   assert.deepEqual(store.list({ ...range, room: 'B' }).map((item) => item.id), [ids.other]);
 });
 
-test('list() orders by start, then end, then creation, whatever the creation order', () => {
+// createdAt comes from Date.now(), so bookings made back to back can share a millisecond.
+// These tests fix the clock instead of relying on timing.
+function withClock(times, run) {
+  const realNow = Date.now;
+  let index = 0;
+  Date.now = () => times[Math.min(index++, times.length - 1)];
+  try {
+    return run();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('list() orders by start, then end, whatever the creation order', () => {
   const store = createStore();
   const late = store.create(slot('16:00', '17:00'));
   const longer = store.create(slot('09:00', '11:00', { room: 'B' }));
   const shorter = store.create(slot('09:00', '10:00', { room: 'C' }));
-  const twinA = store.create(slot('12:00', '13:00', { room: 'D' }));
-  const twinB = store.create(slot('12:00', '13:00', { room: 'E' }));
+  const other = store.create(slot('12:00', '13:00', { room: 'D' }));
   assert.deepEqual(
     store.list().map((item) => item.id),
-    [shorter.id, longer.id, twinA.id, twinB.id, late.id],
+    [shorter.id, longer.id, other.id, late.id],
   );
+});
+
+test('list() orders bookings with the same start and end by creation time', () => {
+  const store = createStore();
+  // The second booking is created first and the clock is set so that createdAt differs.
+  const [newer, older] = withClock([2_000, 1_000], () => [
+    store.create(slot('12:00', '13:00', { room: 'B' })),
+    store.create(slot('12:00', '13:00', { room: 'C' })),
+  ]);
+  assert.equal(older.createdAt < newer.createdAt, true);
+  assert.deepEqual(store.list().map((item) => item.id), [older.id, newer.id]);
+});
+
+test('list() falls back to id when start, end and createdAt are all equal', () => {
+  const store = createStore();
+  const twins = withClock([5_000], () => [
+    store.create(slot('12:00', '13:00', { room: 'B' })),
+    store.create(slot('12:00', '13:00', { room: 'C' })),
+    store.create(slot('12:00', '13:00', { room: 'D' })),
+  ]);
+  assert.equal(new Set(twins.map((item) => item.createdAt)).size, 1);
+  const expected = twins.map((item) => item.id).sort();
+  assert.deepEqual(store.list().map((item) => item.id), expected);
+  assert.deepEqual(store.list({ includeCancelled: true }).map((item) => item.id), expected);
 });
 
 test('list() keeps the order after an update moves a booking', () => {

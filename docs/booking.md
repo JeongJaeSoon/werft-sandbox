@@ -10,7 +10,7 @@ Settings are read once when the server starts, from the environment or from `.en
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PORT` | `3000` | |
+| `PORT` | `3000` | TCP port on 127.0.0.1. Unset, empty or whitespace-only means the default. Otherwise, after trimming surrounding spaces, only a decimal integer from 1 to 65535 is accepted; `0`, negative numbers, fractions, exponent (`1e3`) and hex (`0x10`) forms are rejected. An invalid value stops the server at startup with a one-line error and exit code 1. The startup line shows the address that is actually listening. |
 | `TIMEZONE` | `Asia/Seoul` | IANA time zone used in the confirmation mail. Empty or whitespace-only means the default. An invalid name stops the server at startup with an error. |
 | `MAIL_FROM` | `meetups@example.com` | Sender of the confirmation mail. Empty or whitespace-only means the default. |
 

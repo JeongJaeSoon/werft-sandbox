@@ -276,6 +276,10 @@ test('PATCH with title, room and time together keeps the booking intact when it 
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), { error: 'the room is already booked at that time' });
 
+  const single = await fetch(`${base}/bookings/${booking.id}`);
+  assert.equal(single.status, 200);
+  assert.deepEqual(await single.json(), bookingBefore);
+
   const listed = await (await fetch(`${base}/bookings?includeCancelled=true`)).json();
   assert.deepEqual(listed.find((item) => item.id === booking.id), bookingBefore);
   assert.deepEqual(listed.find((item) => item.id === blocker.id), blockerBefore);

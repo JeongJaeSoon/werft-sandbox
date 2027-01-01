@@ -9,10 +9,12 @@ export const FORMAT_VERSION = 1;
 export class StorageError extends Error {}
 
 // Checks a `DATA_FILE` setting once at startup and returns `{ load, save }`.
-// `load()` returns the stored bookings (an empty array when the file does not exist yet) and
-// throws a plain Error when the file cannot be read or is not `{ version: 1, bookings: [...] }`.
-// `save(bookings)` writes the whole list synchronously and atomically: the data goes to a
-// temporary file in the same directory, is flushed with fsync and is then renamed over the
+// `load()` returns `{ bookings, idempotencyKeys }`: the stored bookings and Idempotency-Key records
+// (both empty when the file does not exist yet). `idempotencyKeys` is optional in version 1, so a file
+// written before it existed loads with no keys. It throws a plain Error when the file cannot be read
+// or is not `{ version: 1, bookings: [...] }`.
+// `save({ bookings, idempotencyKeys })` writes the whole content synchronously and atomically: the data
+// goes to a temporary file in the same directory, is flushed with fsync and is then renamed over the
 // real file, so a crash leaves either the old or the new file, never half of one.
 // Only one server process may use a file at a time: there is no lock.
 // `fs` can be replaced in tests to make a step fail.
@@ -50,7 +52,7 @@ export function createFileStorage(file, { fs = nodeFs } = {}) {
   }
 
   function load() {
-    if (!targetStat) return [];
+    if (!targetStat) return { bookings: [], idempotencyKeys: [] };
     const text = fs.readFileSync(target, 'utf8');
     if (text.length === 0) {
       throw new Error(`DATA_FILE is empty (0 bytes), treating it as corrupt: ${target}`);
@@ -70,10 +72,13 @@ export function createFileStorage(file, { fs = nodeFs } = {}) {
     if (!Array.isArray(data.bookings)) {
       throw new Error(`DATA_FILE "bookings" must be an array: ${target}`);
     }
-    return data.bookings;
+    if (data.idempotencyKeys !== undefined && !Array.isArray(data.idempotencyKeys)) {
+      throw new Error(`DATA_FILE "idempotencyKeys" must be an array when present: ${target}`);
+    }
+    return { bookings: data.bookings, idempotencyKeys: data.idempotencyKeys ?? [] };
   }
 
-  function save(bookings) {
+  function save({ bookings, idempotencyKeys }) {
     const temporary = path.join(
       directory,
       `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
@@ -81,7 +86,7 @@ export function createFileStorage(file, { fs = nodeFs } = {}) {
     let descriptor;
     try {
       descriptor = fs.openSync(temporary, 'wx', 0o600);
-      fs.writeFileSync(descriptor, JSON.stringify({ version: FORMAT_VERSION, bookings }));
+      fs.writeFileSync(descriptor, JSON.stringify({ version: FORMAT_VERSION, bookings, idempotencyKeys }));
       fs.fsyncSync(descriptor);
       fs.closeSync(descriptor);
       descriptor = undefined;

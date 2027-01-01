@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { bookingsToCsv } from './csv.js';
 import { confirmationMail } from './mail.js';
-import { BookingError, createStore } from './store.js';
+import { BookingError, createStore, parseTime } from './store.js';
 
 const MAX_BODY_BYTES = 10_000;
 
@@ -47,13 +47,28 @@ function resolveTimeZone(value) {
   return timeZone;
 }
 
+// `from` and `to` are optional ISO 8601 times with an offset, checked like `start` and `end`.
+// A "+" offset must be sent as %2B: a literal "+" in a query string is read as a space.
+function parseTimeParam(searchParams, name) {
+  const values = searchParams.getAll(name);
+  if (values.length > 1) throw new BookingError(400, `${name} may be given only once`);
+  if (values.length === 0) return undefined;
+  if (values[0].trim() === '') throw new BookingError(400, `${name} must not be empty`);
+  return parseTime(values[0], name);
+}
+
 // Shared by GET /bookings and GET /bookings.csv so both validate the query the same way.
 function parseListQuery(searchParams) {
   const includeCancelled = searchParams.get('includeCancelled') === 'true';
   const rooms = searchParams.getAll('room');
   if (rooms.length > 1) throw new BookingError(400, 'room may be given only once');
   if (rooms.length === 1 && rooms[0].trim() === '') throw new BookingError(400, 'room must not be empty');
-  return { includeCancelled, room: rooms[0] };
+  const from = parseTimeParam(searchParams, 'from');
+  const to = parseTimeParam(searchParams, 'to');
+  if (from !== undefined && to !== undefined && to <= from) {
+    throw new BookingError(400, 'to must be after from');
+  }
+  return { includeCancelled, room: rooms[0], from, to };
 }
 
 const JSON_HEADERS = { 'content-type': 'application/json' };

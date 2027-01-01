@@ -372,3 +372,78 @@ test('update with title, room and time together keeps every value when it confli
   assert.equal(store.list({ room: 'A' }).length, 1);
   assert.equal(store.list({ room: 'B' }).length, 1);
 });
+
+// Range filter and ordering of list().
+const at = (hhmm) => Date.parse(`2027-03-10T${hhmm}:00+09:00`);
+
+function rangeStore() {
+  const store = createStore();
+  const ids = {};
+  for (const [name, room, from, to] of [
+    ['before', 'A', '08:00', '09:00'],
+    ['touchesFrom', 'A', '09:00', '10:00'],
+    ['overlapsFrom', 'A', '10:00', '11:30'],
+    ['inside', 'A', '12:00', '13:00'],
+    ['overlapsTo', 'A', '13:30', '15:00'],
+    ['touchesTo', 'A', '15:00', '16:00'],
+    ['after', 'A', '17:00', '18:00'],
+    ['other', 'B', '12:00', '13:00'],
+  ]) {
+    ids[name] = store.create(slot(from, to, { room })).id;
+  }
+  return { store, ids };
+}
+
+test('list() with from and to keeps bookings that overlap [from, to), edges excluded', () => {
+  const { store, ids } = rangeStore();
+  const got = store.list({ room: 'A', from: at('11:00'), to: at('14:00') }).map((item) => item.id);
+  assert.deepEqual(got, [ids.overlapsFrom, ids.inside, ids.overlapsTo]);
+  // A booking that spans the whole range is included too.
+  const wide = store.list({ room: 'A', from: at('12:15'), to: at('12:45') }).map((item) => item.id);
+  assert.deepEqual(wide, [ids.inside]);
+});
+
+test('list() accepts from alone and to alone', () => {
+  const { store, ids } = rangeStore();
+  assert.deepEqual(
+    store.list({ room: 'A', from: at('15:00') }).map((item) => item.id),
+    [ids.touchesTo, ids.after],
+  );
+  assert.deepEqual(
+    store.list({ room: 'A', to: at('10:00') }).map((item) => item.id),
+    [ids.before, ids.touchesFrom],
+  );
+});
+
+test('list() combines the range with room and includeCancelled', () => {
+  const { store, ids } = rangeStore();
+  store.cancel(ids.inside);
+  const range = { from: at('11:00'), to: at('14:00') };
+  assert.deepEqual(store.list({ ...range, room: 'a' }).map((item) => item.id), [ids.overlapsFrom, ids.overlapsTo]);
+  assert.deepEqual(
+    store.list({ ...range, room: 'A', includeCancelled: true }).map((item) => item.id),
+    [ids.overlapsFrom, ids.inside, ids.overlapsTo],
+  );
+  assert.deepEqual(store.list({ ...range, room: 'B' }).map((item) => item.id), [ids.other]);
+});
+
+test('list() orders by start, then end, then creation, whatever the creation order', () => {
+  const store = createStore();
+  const late = store.create(slot('16:00', '17:00'));
+  const longer = store.create(slot('09:00', '11:00', { room: 'B' }));
+  const shorter = store.create(slot('09:00', '10:00', { room: 'C' }));
+  const twinA = store.create(slot('12:00', '13:00', { room: 'D' }));
+  const twinB = store.create(slot('12:00', '13:00', { room: 'E' }));
+  assert.deepEqual(
+    store.list().map((item) => item.id),
+    [shorter.id, longer.id, twinA.id, twinB.id, late.id],
+  );
+});
+
+test('list() keeps the order after an update moves a booking', () => {
+  const store = createStore();
+  const first = store.create(slot('09:00', '10:00'));
+  const second = store.create(slot('11:00', '12:00'));
+  store.update(first.id, { start: '2027-03-10T13:00:00+09:00', end: '2027-03-10T14:00:00+09:00' });
+  assert.deepEqual(store.list().map((item) => item.id), [second.id, first.id]);
+});

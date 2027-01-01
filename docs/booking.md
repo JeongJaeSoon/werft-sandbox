@@ -36,6 +36,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only and `?from=...&to=...` to list a time range (see below). Sorted by start time. |
 | `GET` | `/bookings.csv` | Downloads the same list as a CSV file, with the same query parameters and order (see below). |
 | `GET` | `/bookings.ics` | Downloads the same list as an iCalendar file for calendar apps, with the same query parameters and order (see [Calendar download](#calendar-download)). |
+| `GET` | `/availability` | Lists the free time of one room in a time range, as `slots` (see [Availability](#availability)). `room`, `from` and `to` are required. |
 | `GET` | `/bookings/:id` | Returns one booking, cancelled ones included (see below). `404` if the id is unknown. |
 | `GET` | `/bookings/:id.ics` | Downloads one booking as an iCalendar file, cancelled ones included (see [Calendar download](#calendar-download)). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
@@ -135,6 +136,36 @@ curl "http://127.0.0.1:3000/bookings?from=2027-03-24T00:00:00Z&to=2027-03-25T00:
 # Bookings that overlap 2027-03-24 in Seoul time (a booking that spans midnight is included)
 curl "http://127.0.0.1:3000/bookings?from=2027-03-24T00:00:00%2B09:00&to=2027-03-25T00:00:00%2B09:00"
 ```
+
+## Availability
+
+`GET /availability` answers the free time of one room inside a time range, so a client can show the slots that can still be booked. It takes `room`, `from` and `to`, all three required.
+
+```sh
+curl "http://127.0.0.1:3000/availability?room=A&from=2027-03-24T09:00:00Z&to=2027-03-24T18:00:00Z"
+```
+
+With the booking from the example above (10:00Z to 12:00Z in room `A`), the answer is `200`:
+
+```json
+{
+  "room": "A",
+  "from": "2027-03-24T09:00:00.000Z",
+  "to": "2027-03-24T18:00:00.000Z",
+  "slots": [
+    { "start": "2027-03-24T09:00:00.000Z", "end": "2027-03-24T10:00:00.000Z" },
+    { "start": "2027-03-24T12:00:00.000Z", "end": "2027-03-24T18:00:00.000Z" }
+  ]
+}
+```
+
+- `room` is the name as written, without surrounding spaces. It is matched like the `room` filter of the list: case-insensitive, spaces ignored (`room=a` and `room=%20A%20` give the same slots).
+- `from` and `to` are ISO 8601 times with an offset, checked like `from` and `to` on the list endpoints (`to` must be after `from`; equal values are `400`). In the answer they are shown in UTC with milliseconds. In a query string write `+` as `%2B`.
+- `slots` are the gaps in `[from, to)`: half-open, sorted by `start`, and never zero-length: two bookings that touch leave no slot between them. A booking that starts before `from` or ends after `to` is cut at the range edge. If the room is fully booked, `slots` is `[]`.
+- Only confirmed bookings of that room count. Cancelled bookings never block, and `includeCancelled` is not supported here: it is ignored like any other unknown parameter.
+- A room with no bookings, or a room name that does not exist, gives `200` with the whole range as one slot, the same way `GET /bookings?room=` gives `[]` for a room without bookings. A mistyped room name therefore also looks completely free; check the `room` in the answer.
+- There is no minimum slot length and no slot grid: the slots are exact gaps, whatever their length.
+- A missing `room`, `from` or `to` is `400` (`room is required`, `from is required`, `to is required`). Repeated or empty `room`, `from` or `to`, and invalid times, are `400` with the same messages as on the list endpoints. Other methods on `/availability` give `404`.
 
 ## CSV download
 

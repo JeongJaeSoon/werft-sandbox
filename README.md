@@ -73,6 +73,12 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 
 Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
 
+To see when room `A` is still free, ask for the free slots in a time range (`room`, `from` and `to` are all required):
+
+```sh
+curl "http://127.0.0.1:3000/availability?room=A&from=2027-03-24T09:00:00Z&to=2027-03-24T18:00:00Z"
+```
+
 If something goes wrong, the answer is a JSON object such as `{"error":"the room is already booked at that time"}` with a `400`, `404`, `409` or `413` status. Changing a booking, filtering the list by room, the CSV and calendar (`.ics`) downloads, validation rules, error messages and settings (`PORT`, `TIMEZONE`, `MAIL_FROM`, `DATA_FILE`) are described in [docs/booking.md](docs/booking.md).
 
 ## Keeping bookings across restarts

@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
 import { bookingsToIcs } from './ics.js';
 import { confirmationMail } from './mail.js';
@@ -72,18 +73,40 @@ function parseTimeParam(searchParams, name) {
   return parseTime(values[0], name);
 }
 
-// Shared by GET /bookings and GET /bookings.csv so both validate the query the same way.
-function parseListQuery(searchParams) {
-  const includeCancelled = searchParams.get('includeCancelled') === 'true';
+// `room` is optional here (GET /bookings) or required (GET /availability, see parseAvailabilityQuery).
+function parseRoomParam(searchParams) {
   const rooms = searchParams.getAll('room');
   if (rooms.length > 1) throw new BookingError(400, 'room may be given only once');
   if (rooms.length === 1 && rooms[0].trim() === '') throw new BookingError(400, 'room must not be empty');
+  return rooms[0];
+}
+
+// `from` and `to`, each optional on its own. When both are given, `to` must be after `from`.
+function parseRange(searchParams) {
   const from = parseTimeParam(searchParams, 'from');
   const to = parseTimeParam(searchParams, 'to');
   if (from !== undefined && to !== undefined && to <= from) {
     throw new BookingError(400, 'to must be after from');
   }
-  return { includeCancelled, room: rooms[0], from, to };
+  return { from, to };
+}
+
+// Shared by GET /bookings and GET /bookings.csv so both validate the query the same way.
+function parseListQuery(searchParams) {
+  const includeCancelled = searchParams.get('includeCancelled') === 'true';
+  const room = parseRoomParam(searchParams);
+  const { from, to } = parseRange(searchParams);
+  return { includeCancelled, room, from, to };
+}
+
+// GET /availability needs the room and both times. Cancelled bookings never block a room, so
+// there is no includeCancelled option: any other query parameter is ignored, as on the list endpoints.
+function parseAvailabilityQuery(searchParams) {
+  if (!searchParams.has('room')) throw new BookingError(400, 'room is required');
+  if (!searchParams.has('from')) throw new BookingError(400, 'from is required');
+  if (!searchParams.has('to')) throw new BookingError(400, 'to is required');
+  const room = parseRoomParam(searchParams);
+  return { room, ...parseRange(searchParams) };
 }
 
 const JSON_HEADERS = {
@@ -132,6 +155,21 @@ export function createApp({
     // Shared with GET /bookings.csv: the same bookings, order and query checks.
     if (pathname === '/bookings.ics' && request.method === 'GET') {
       return [200, bookingsToIcs(store.list(parseListQuery(searchParams))), ICS_HEADERS];
+    }
+    // Free time of one room. Uses the same confirmed, same-room overlap as the list, then the gaps.
+    if (pathname === '/availability' && request.method === 'GET') {
+      const { room, from, to } = parseAvailabilityQuery(searchParams);
+      const bookings = store.list({ room, from, to });
+      const slots = freeSlots(bookings, from, to).map((slot) => ({
+        start: new Date(slot.start).toISOString(),
+        end: new Date(slot.end).toISOString(),
+      }));
+      return [200, {
+        room: room.trim(),
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+        slots,
+      }];
     }
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];

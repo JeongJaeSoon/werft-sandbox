@@ -21,10 +21,10 @@ On `SIGTERM` or `SIGINT` the server stops accepting connections, lets running re
 
 With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from that file when the server starts and the whole list is written back after every successful `POST`, `PATCH` and `DELETE`.
 
-- **Format**: `{ "version": 1, "bookings": [ ... ] }`. Each booking has `id`, `room`, `title`, `start`, `end`, `status` and `createdAt`; times are epoch milliseconds. It may also hold an `idempotencyKeys` array of [Idempotency-Key](#idempotency-key) records; a file without that field has none. Do not edit the file by hand while the server runs.
+- **Format**: `{ "version": 1, "bookings": [ ... ] }`. Each booking has `id`, `room`, `title`, `start`, `end`, `status` and `createdAt`; times are epoch milliseconds. A booking made by [`POST /bookings/recurring`](#recurring-bookings) also has a `seriesId` (an optional field: other bookings do not have the key at all, and a file without it stays valid, so the format version stays `1`). A file that holds a `seriesId` cannot be read by a server from before `POST /bookings/recurring` existed: it refuses the unknown field at startup, so do not downgrade the code after recurring bookings were saved. It may also hold an `idempotencyKeys` array of [Idempotency-Key](#idempotency-key) records; a file without that field has none. Do not edit the file by hand while the server runs.
 - **Atomic saves**: the data is written to a temporary file in the same directory (`.<name>.<pid>.<random>.tmp`), flushed with `fsync` and renamed over the file, all synchronously before the request is answered. A crash leaves the old or the new file, never half of one. A temporary file left by a crash may be deleted.
-- **Startup checks**: the server refuses to start (one-line error, exit code 1) when the parent directory does not exist or is not writable, when the path is a directory or another non-regular file, when the path itself is a symbolic link (a broken one too; it is never followed or replaced, so use the path of the real file), or when an existing file is invalid: 0 bytes (treated as corrupt, not as empty), not valid JSON, not an object with `version` `1` and a `bookings` array, a record with a missing, unknown or invalid field, a duplicate `id`, an invalid Idempotency-Key record (a bad key, a duplicate key, or a `bookingId` that matches no booking), or two confirmed bookings that overlap in the same room (rooms compared case-insensitively). Nothing is repaired or overwritten. A file that does not exist yet is fine: it is created by the first change.
-- **Save failures**: when writing fails (for example a full disk), the change is undone in memory (a booking and its Idempotency-Key record together) and the request answers `500` `internal error`. The cause is only in the server log, and no temporary file is left. The file keeps its previous content.
+- **Startup checks**: the server refuses to start (one-line error, exit code 1) when the parent directory does not exist or is not writable, when the path is a directory or another non-regular file, when the path itself is a symbolic link (a broken one too; it is never followed or replaced, so use the path of the real file), or when an existing file is invalid: 0 bytes (treated as corrupt, not as empty), not valid JSON, not an object with `version` `1` and a `bookings` array, a record with a missing, unknown or invalid field, a duplicate `id`, an empty or non-text `seriesId`, an invalid Idempotency-Key record (a bad key, a duplicate key, a `bookingId` that matches no booking, or the answer of a recurring request that does not list its occurrences), or two confirmed bookings that overlap in the same room (rooms compared case-insensitively). Nothing is repaired or overwritten. A file that does not exist yet is fine: it is created by the first change.
+- **Save failures**: when writing fails (for example a full disk), the change is undone in memory (a booking, or all occurrences of a recurring request, and the Idempotency-Key record together) and the request answers `500` `internal error`. The cause is only in the server log, and no temporary file is left. The file keeps its previous content.
 - **Single process only**: there is no lock file. Run only one server per `DATA_FILE`; two processes would overwrite each other's changes.
 
 ## Endpoints
@@ -33,6 +33,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 | --- | --- | --- |
 | `GET` | `/health` | `200` with `{"ok":true}`. `HEAD /health` answers `200` without a body. |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. An optional `Idempotency-Key` header makes a retry safe (see [Idempotency-Key](#idempotency-key)). |
+| `POST` | `/bookings/recurring` | Creates the same booking on several days or weeks at once, all or none, and returns the bookings with one summary mail (see [Recurring bookings](#recurring-bookings)). `409` if any occurrence collides. The optional `Idempotency-Key` header works as on `POST /bookings`. |
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only and `?from=...&to=...` to list a time range (see below). Sorted by start time. |
 | `GET` | `/bookings.csv` | Downloads the same list as a CSV file, with the same query parameters and order (see below). |
 | `GET` | `/bookings.ics` | Downloads the same list as an iCalendar file for calendar apps, with the same query parameters and order (see [Calendar download](#calendar-download)). |
@@ -107,18 +108,91 @@ Room names are compared case-insensitively and without surrounding spaces, so `A
 
 Only confirmed bookings block a room; cancelled ones do not. A booking may start exactly when another one in the same room ends (`[start, end)`).
 
+## Recurring bookings
+
+`POST /bookings/recurring` books one room for a series of meetings, for example a study group that meets every Wednesday, in one request. **All occurrences are booked or none**: if any of them cannot be booked, nothing is stored.
+
+```sh
+curl -X POST http://127.0.0.1:3000/bookings/recurring \
+  -H 'Content-Type: application/json' \
+  -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00","frequency":"weekly","count":3}'
+```
+
+- **Body**: `room`, `title`, `start`, `end`, `frequency` and `count`, all required, and nothing else: an unknown field is `400` (`unknown field: interval`), unlike `POST /bookings`, so a misspelled or unsupported option is never ignored silently. `room`, `title`, `start` and `end` are checked as on `POST /bookings`; `start` and `end` describe the first occurrence. A body that is not a JSON object is `400`.
+- **`frequency`**: `daily` or `weekly`. Any other value is `400` (`frequency must be one of: daily, weekly`).
+- **`count`**: the number of occurrences, including the first one: an integer from `1` to `52`. Anything else (`0`, `53`, `1.5`, a text) is `400` (`count must be an integer from 1 to 52`). With `1` a series of one booking is made.
+- **Which days**: occurrence `n` (counted from 1) is `n - 1` days (`daily`) or `7 * (n - 1)` days (`weekly`) after the first one, see [Time zone and daylight saving time](#time-zone-and-daylight-saving-time).
+- **Answer**: `201` with `seriesId`, `bookings` (one booking object per occurrence, in date order, each with the same `seriesId`) and `mail`, one summary mail for the whole series (no mail is sent):
+
+```json
+{
+  "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1",
+  "bookings": [
+    { "id": "3492cf4f-a6b6-478b-8c36-742988872456", "room": "A", "title": "Reading group", "start": "2027-03-24T10:00:00.000Z", "end": "2027-03-24T12:00:00.000Z", "status": "confirmed", "createdAt": "2027-01-01T04:32:56.562Z", "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1" },
+    { "id": "0b9c1f0e-...", "start": "2027-03-31T10:00:00.000Z", "end": "2027-03-31T12:00:00.000Z", "...": "..." },
+    { "id": "d2e4a7b1-...", "start": "2027-04-07T10:00:00.000Z", "end": "2027-04-07T12:00:00.000Z", "...": "..." }
+  ],
+  "mail": {
+    "from": "meetups@example.com",
+    "subject": "[Study meetup] Reading group: 3 sessions from 2027-03-24 to 2027-04-07 confirmed",
+    "text": "Room A (Asia/Seoul)\n1. 2027-03-24 19:00-21:00\n2. 2027-03-31 19:00-21:00\n3. 2027-04-07 19:00-21:00"
+  }
+}
+```
+
+  (The `...` only shortens this example; the real answer holds complete booking objects.) In the `text`, a session that ends on another local date shows that date too (`1. 2027-03-24 23:00-2027-03-25 01:00`).
+- **`seriesId`**: a UUID that all bookings of the request share. It appears in every answer that shows such a booking (`GET /bookings`, `GET /bookings/:id`, `PATCH`, `DELETE`) and is not in the CSV and calendar downloads. Bookings made with `POST /bookings` have no `seriesId`. Every occurrence is a normal booking: it can be read, changed with `PATCH` (for example moved to another time) and cancelled with `DELETE` on its own, and it keeps its `seriesId`. There is no request yet that changes or cancels a whole series.
+- **Routing**: the path `/bookings/recurring` is only routed for `POST`. Other methods give the usual `404` (`booking not found` for `GET`, `PATCH` and `DELETE`, because the path is then read as a booking id).
+
+### Occurrences that overlap each other
+
+The occurrences of one request must not overlap each other. If they do (for example a booking of 25 hours repeated `daily`, or one of 8 days repeated `weekly`), the request is `400` with the first pair found: `{"error":"occurrence 2 overlaps occurrence 1"}`. This is a mistake in the request, so it is a `400`, not a `409`. Occurrences that only touch (`[start, end)`, for example 24 hours repeated `daily`) are fine. The check uses the real times, so it also covers the days when the clocks change.
+
+### Conflicts with existing bookings
+
+Every occurrence is compared with the confirmed bookings of the same room, as on `POST /bookings` (room names compared case-insensitively, cancelled bookings never block). If at least one collides, the answer is `409` and nothing is stored. It keeps the usual `error` text and adds `conflicts`, one entry for **every** colliding occurrence (not only the first), so a client can fix all of them at once:
+
+```json
+{
+  "error": "the room is already booked at that time",
+  "conflicts": [
+    { "occurrence": 2, "start": "2027-03-31T10:00:00.000Z", "end": "2027-03-31T12:00:00.000Z" },
+    { "occurrence": 4, "start": "2027-04-14T10:00:00.000Z", "end": "2027-04-14T12:00:00.000Z" }
+  ]
+}
+```
+
+`occurrence` counts from 1 and `start` and `end` are in UTC. The ids of the bookings that are in the way are not part of the answer; use `GET /bookings?room=...&from=...&to=...` to see them.
+
+### Time zone and daylight saving time
+
+Occurrences keep the **local wall-clock time** in the configured `TIMEZONE` (`Asia/Seoul` by default), so a meeting at 19:00 stays at 19:00 when the clocks change. This is the only place where `TIMEZONE` changes what is stored, not only the mail. The rules:
+
+- The local date and time of `start` in `TIMEZONE` is the anchor, whatever offset the request used: `2027-03-24T10:00:00Z` is `19:00` in `Asia/Seoul`, so the next day is `19:00` in `Asia/Seoul` again. The first occurrence is stored exactly as sent.
+- `start` and `end` each keep their own local date step and local time, so a booking from `23:00` to `01:00` the next day moves both days together and keeps crossing midnight.
+- The real length of an occurrence can differ by the size of the change on the day the clocks change (one hour for most zones): `01:00` to `04:00` is three hours, and only two on the day summer time starts.
+- A local time that does not exist (the hour skipped when summer time starts) is refused, with the occurrence number, and nothing is stored: `{"error":"the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)"}` (`the end of ...` when `end` is the one that is missing).
+- A local time that happens twice (the hour repeated when summer time ends) uses the earlier one.
+- The years 1000 to 9999 are supported; a series that leaves them is `400`.
+- Bookings that were made are never moved when `TIMEZONE` changes later. A retry with an `Idempotency-Key` gets the stored answer, whatever `TIMEZONE` is now.
+- With the default `Asia/Seoul` (no daylight saving time) every occurrence is exactly 24 hours or 7 days after the one before.
+
+### Idempotency-Key for recurring requests
+
+`POST /bookings/recurring` reads the same [Idempotency-Key](#idempotency-key) header with the same rules: a retry with the same key and the same request gets the first `201` answer (same `seriesId`, ids and mail) and books nothing, and a `400`, `409` or `500` is not remembered. The request is compared by `room`, `title`, `start`, `end`, `frequency` and `count` (`start` and `end` as instants), so `count` or `frequency` changed gives `409`. A key is shared by both endpoints: using it on `POST /bookings` and on `POST /bookings/recurring` (in either order) is always `409`, even when the room, title and times match, because the two requests are not the same request.
+
 ## Idempotency-Key
 
-`POST /bookings` accepts an optional `Idempotency-Key` header, so a client can retry after a timeout without booking twice.
+`POST /bookings` accepts an optional `Idempotency-Key` header, so a client can retry after a timeout without booking twice. `POST /bookings/recurring` accepts it too, see [Idempotency-Key for recurring requests](#idempotency-key-for-recurring-requests).
 
 - **Format**: 1 to 255 visible ASCII characters (`0x21`–`0x7E`). Spaces and tabs around the value are not part of it. An empty or blank value, a longer value, a control character, a non-ASCII character, or a header sent more than once gives `400` (`Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`).
 - **Same key, same request**: the retry gets the first `201` answer again, with the same `id`, the same booking and the same `mail`. No second booking is made. Unknown fields do not count as a difference. The request is compared by its trimmed `room` and `title` (case-sensitively, so `A` and `a` are different here) and by `start` and `end`.
 - **Same key, different request**: `409` with `{"error":"Idempotency-Key was already used with a different request."}`. Nothing is booked.
 - **Failed first call**: a call that answers `400`, `409` or `500` is not remembered, so the same key can be used again with a valid request.
 - **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE`. No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
-- **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept. When that limit is exceeded, the oldest key is dropped and the server logs it. Expired and excess keys are removed at the next saved change.
+- **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept; this counts keys, not bytes, so the answer of a recurring request (up to 52 bookings) counts as one key even though it is larger in the file. When that limit is exceeded, the oldest key is dropped and the server logs it. Expired and excess keys are removed at the next saved change.
 - **Without the header**: `POST` works as before, so the same request sent twice gives `409`.
-- **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` reads the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
+- **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` and `POST /bookings/recurring` read the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
 
 ## Listing bookings
 
@@ -317,7 +391,7 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
 
 ## Errors
 
-A failed request answers with a status code and a JSON object with a single `error` text:
+A failed request answers with a status code and a JSON object with an `error` text (only a `409` from `POST /bookings/recurring` has more: `conflicts`, see [Conflicts with existing bookings](#conflicts-with-existing-bookings)):
 
 ```json
 {"error":"the room is already booked at that time"}
@@ -325,7 +399,7 @@ A failed request answers with a status code and a JSON object with a single `err
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once` |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, the booking is cancelled, or the Idempotency-Key was already used with a different request | `the room is already booked at that time`, `a cancelled booking cannot be modified`, `Idempotency-Key was already used with a different request.` |
 | `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |

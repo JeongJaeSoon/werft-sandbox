@@ -73,6 +73,16 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 
 Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
 
+To book the same slot on several days or weeks at once (all or none), use `POST /bookings/recurring` with `frequency` (`daily` or `weekly`) and `count` (1 to 52):
+
+```sh
+curl -X POST http://127.0.0.1:3000/bookings/recurring \
+  -H 'Content-Type: application/json' \
+  -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00","frequency":"weekly","count":3}'
+```
+
+The answer is `201` with a `seriesId`, the `bookings` (one per occurrence, each with that `seriesId`) and one summary `mail`. Occurrences keep the local time of day in `TIMEZONE`, also when the clocks change. If one occurrence collides with an existing booking, nothing is booked and the `409` lists every colliding occurrence in `conflicts`. Each occurrence can then be changed or cancelled like any other booking; there is no request for a whole series yet. Details are in [docs/booking.md](docs/booking.md#recurring-bookings).
+
 To see when room `A` is still free, ask for the free slots in a time range (`room`, `from` and `to` are all required):
 
 ```sh
@@ -89,7 +99,7 @@ If something goes wrong, the answer is a JSON object such as `{"error":"the room
 
 ## Keeping bookings across restarts
 
-Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist; the path itself must not be a symbolic link). Bookings and `Idempotency-Key` records are then loaded at startup and saved atomically, together, after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
+Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist; the path itself must not be a symbolic link). Bookings (recurring ones carry an optional `seriesId`; a file that holds one cannot be read by older code) and `Idempotency-Key` records are then loaded at startup and saved atomically, together, after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
 
 ## Test
 

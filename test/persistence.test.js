@@ -39,6 +39,9 @@ const record = (extra = {}) => ({
 });
 
 const writeData = (file, bookings) => fs.writeFileSync(file, JSON.stringify({ version: 1, bookings }));
+// Error codes that mean symbolic links are not supported or not allowed here (for example
+// Windows without the privilege, or a file system without links).
+const SYMLINK_UNSUPPORTED = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 const leftovers = (dir) => fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'));
 
 test('blank DATA_FILE keeps the store in memory only', () => {
@@ -107,6 +110,8 @@ test('refuses a DATA_FILE that is a symbolic link, also a broken one, and change
     fs.symlinkSync(real, link);
     fs.symlinkSync(path.join(dir, 'missing.json'), broken);
   } catch (error) {
+    // Skip only when this environment cannot create symbolic links; anything else fails the test.
+    if (!SYMLINK_UNSUPPORTED.has(error.code)) throw error;
     t.skip(`cannot create symbolic links: ${error.code}`);
     return;
   }
@@ -118,6 +123,7 @@ test('refuses a DATA_FILE that is a symbolic link, also a broken one, and change
   assert.equal(fs.readlinkSync(link), real);
   assert.equal(fs.readFileSync(real, 'utf8'), before);
   assert.equal(fs.lstatSync(broken).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(broken), path.join(dir, 'missing.json'));
   assert.equal(fs.existsSync(path.join(dir, 'missing.json')), false);
   assert.deepEqual(leftovers(dir), []);
 });

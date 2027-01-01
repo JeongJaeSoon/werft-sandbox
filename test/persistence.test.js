@@ -289,3 +289,46 @@ test('room counts and names are the same after a restart, and reading them write
   assert.equal(fs.readFileSync(file, 'utf8'), bytes, 'reading the room list does not change the file');
   assert.deepEqual(leftovers(path.dirname(file)), []);
 });
+
+// Permission bits are not meaningful on Windows.
+const posixOnly = { skip: process.platform === 'win32' && 'POSIX permission bits only' };
+const modeOf = (file) => fs.statSync(file).mode & 0o777;
+
+test('a save keeps the permission bits of an existing file', posixOnly, () => {
+  for (const mode of [0o600, 0o640, 0o644, 0o660]) {
+    const file = path.join(freshDir(), 'bookings.json');
+    writeData(file, []);
+    fs.chmodSync(file, mode);
+    const store = createStore({ dataFile: file });
+    const booking = store.create(slot('10:00', '11:00'));
+    assert.equal(modeOf(file), mode, `after create with ${mode.toString(8)}`);
+    store.update(booking.id, { title: 'Changed' });
+    store.cancel(booking.id);
+    assert.equal(modeOf(file), mode, `after update and cancel with ${mode.toString(8)}`);
+    assert.deepEqual(leftovers(path.dirname(file)), []);
+  }
+});
+
+test('a file created by the first save is readable by the owner only', posixOnly, () => {
+  const file = path.join(freshDir(), 'bookings.json');
+  const store = createStore({ dataFile: file });
+  store.create(slot('10:00', '11:00'));
+  assert.equal(modeOf(file), 0o600);
+  store.create(slot('12:00', '13:00'));
+  assert.equal(modeOf(file), 0o600);
+});
+
+test('a failed save does not change the permission bits of the file', posixOnly, () => {
+  const file = path.join(freshDir(), 'bookings.json');
+  const store = createStore({ dataFile: file });
+  store.create(slot('10:00', '11:00'));
+  fs.chmodSync(file, 0o640);
+  const broken = createStore({ storage: createFileStorage(file, { fs: failing('renameSync') }) });
+  failing.armed = true;
+  try {
+    assert.throws(() => broken.create(slot('12:00', '13:00')), /cannot save/);
+  } finally {
+    failing.armed = false;
+  }
+  assert.equal(modeOf(file), 0o640);
+});

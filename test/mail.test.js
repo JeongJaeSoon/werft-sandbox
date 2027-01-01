@@ -68,3 +68,12 @@ test('subject date matches the body time zone and keeps the YYYY-MM-DD format', 
   assert.match(mail.subject, /on \d{4}-\d{2}-\d{2} is confirmed$/);
   assert.equal(mail.text, 'Room A, 00:00-01:00 (Asia/Seoul)');
 });
+
+test('strips control characters from the subject and the body', () => {
+  const booking = { ...at('2027-03-24T14:00:00+09:00', 'Reading\r\nBcc: x@example.com'), room: 'A\nB\t\x00C' };
+  const mail = confirmationMail(booking, { from: 'meetups@example.com', timeZone: 'UTC' });
+  assert.doesNotMatch(mail.subject, /[\x00-\x1f\x7f]/);
+  assert.doesNotMatch(mail.text, /[\x00-\x1f\x7f]/);
+  assert.match(mail.subject, /^\[Study meetup\] Reading Bcc: x@example\.com on /);
+  assert.match(mail.text, /^Room A B C, /);
+});

@@ -19,3 +19,9 @@ jobs:
           node-version: 22
       - run: npm test
       - run: npm run test:soak
+      - name: Install config-reader dependencies
+        working-directory: tools/config-reader
+        run: npm ci
+      - name: Test config-reader
+        working-directory: tools/config-reader
+        run: npm test

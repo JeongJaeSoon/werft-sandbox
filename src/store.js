@@ -33,7 +33,7 @@ function isValidParts(match) {
   );
 }
 
-function parseTime(value, field) {
+export function parseTime(value, field) {
   const match = typeof value === 'string' ? ISO_WITH_OFFSET.exec(value) : null;
   const time = match && isValidParts(match) ? Date.parse(value) : NaN;
   if (Number.isNaN(time)) {
@@ -139,11 +139,24 @@ export function createStore() {
       return booking && { ...booking };
     },
 
-    list({ includeCancelled = false, room } = {}) {
+    // The order is always start, then end, then createdAt,
+    // then id, so the same bookings come back in the same order on every call.
+    // `from` and `to` (epoch ms, both optional) select bookings that overlap the half-open
+    // interval [from, to): a booking touching only its edge is left out.
+    list({ includeCancelled = false, room, from, to } = {}) {
       const key = room === undefined ? undefined : roomKey(room);
       return [...bookings.values()]
         .filter((booking) => includeCancelled || booking.status === 'confirmed')
         .filter((booking) => key === undefined || roomKey(booking.room) === key)
+        .filter((booking) => from === undefined || booking.end > from)
+        .filter((booking) => to === undefined || booking.start < to)
+        .sort(
+          (a, b) =>
+            a.start - b.start ||
+            a.end - b.end ||
+            a.createdAt - b.createdAt ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        )
         .map((booking) => ({ ...booking }));
     },
   };

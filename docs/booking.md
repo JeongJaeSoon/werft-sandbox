@@ -2,7 +2,7 @@
 
 A small HTTP API to book rooms for study meetups. For installing and starting the server, see the [README](../README.md). Bookings are kept in memory and are lost on restart. The server listens on 127.0.0.1 only and has no authentication.
 
-The examples use the default address `http://127.0.0.1:3000`. Requests and answers are JSON: send `Content-Type: application/json` with every request that has a body (the examples do), and answers have `content-type: application/json`. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=f34bbdf1-a8ca-4e42-ac83-f22b0120dc03` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples show answers as they came back from a running server; ids and `createdAt` differ on every run.
+The examples use the default address `http://127.0.0.1:3000`. Requests with a body are JSON: send `Content-Type: application/json` (the examples do). Answers are JSON (`content-type: application/json`) too, with two exceptions: `GET /bookings.csv` answers with CSV (`text/csv`, see [CSV download](#csv-download)), and `HEAD /health` answers with headers only and no body. An invalid request to `/bookings.csv` still gets a JSON error. In the examples, `$ID` is a shell variable that holds the `id` of a booking, for example `ID=f34bbdf1-a8ca-4e42-ac83-f22b0120dc03` (copy the id from your own answer; do not type `<id>` in a shell, it is read as redirection). The examples run in the order of this page and use one booking: cancelling comes after updating, because a cancelled booking cannot be modified (`409`), so run the `DELETE` example last or use another booking for it. The examples show answers as they came back from a running server; ids and `createdAt` differ on every run.
 
 ## Configuration
 
@@ -126,26 +126,6 @@ curl -OJ "http://127.0.0.1:3000/bookings.csv?room=A&includeCancelled=true"
 curl http://127.0.0.1:3000/bookings/$ID
 ```
 
-## Cancelling a booking
-
-`DELETE /bookings/:id` answers `200` with the booking object, whose `status` is now `cancelled`. Cancelling a booking that is already cancelled is not an error: it answers `200` with the same object. An unknown id gives `404`.
-
-```sh
-curl -X DELETE http://127.0.0.1:3000/bookings/$ID
-```
-
-```json
-{
-  "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
-  "room": "A",
-  "title": "Reading group",
-  "start": "2027-03-24T10:00:00.000Z",
-  "end": "2027-03-24T12:00:00.000Z",
-  "status": "cancelled",
-  "createdAt": "2027-01-01T03:25:07.198Z"
-}
-```
-
 ## Updating a booking
 
 `PATCH /bookings/:id` takes a JSON object with at least one of `room`, `title`, `start` and `end`. Fields that are left out keep their value. The values are checked like on `POST`, after merging them with the stored booking, so a change of `start` alone or `end` alone must still leave `end` after `start`. To move a booking, send both `start` and `end`.
@@ -180,6 +160,26 @@ curl -X PATCH http://127.0.0.1:3000/bookings/$ID -H 'Content-Type: application/j
 - `404` if the booking does not exist. `409` if it is cancelled (`a cancelled booking cannot be modified`); a cancelled booking cannot be revived. This is checked before the body is validated.
 - `400` for a body that is not a JSON object, an empty object, an unknown field (including `id`, `status` and `createdAt`), an empty or blank `room` or `title`, or an invalid time. The first problem found is reported. An unreadable body is `400` and one over 10 000 bytes is `413`, before the booking is looked up.
 - Unknown fields are ignored by `POST /bookings`, but rejected by `PATCH`.
+
+## Cancelling a booking
+
+`DELETE /bookings/:id` answers `200` with the booking object, whose `status` is now `cancelled`. Cancelling a booking that is already cancelled is not an error: it answers `200` with the same object. An unknown id gives `404`.
+
+```sh
+curl -X DELETE http://127.0.0.1:3000/bookings/$ID
+```
+
+```json
+{
+  "id": "f34bbdf1-a8ca-4e42-ac83-f22b0120dc03",
+  "room": "A",
+  "title": "Reading group",
+  "start": "2027-03-24T10:00:00.000Z",
+  "end": "2027-03-24T12:00:00.000Z",
+  "status": "cancelled",
+  "createdAt": "2027-01-01T03:25:07.198Z"
+}
+```
 
 ## Errors
 

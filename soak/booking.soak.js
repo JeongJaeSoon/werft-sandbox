@@ -56,8 +56,8 @@ async function round(stats) {
 
   await start();
 
-  async function call(method, path, body, expected) {
-    const response = await fetch(base + path, { method, body: body && JSON.stringify(body) });
+  async function call(method, path, body, expected, headers) {
+    const response = await fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
     const json = await response.json();
     assert.equal(response.status, expected, `${method} ${path}: ${JSON.stringify(json)}`);
     stats.requests += 1;
@@ -75,10 +75,17 @@ async function round(stats) {
     status: booking.status,
   });
   const key = (room) => room.trim().toLowerCase();
+  // Also tracked by the model: when each booking was created (for the name shown by GET /rooms), the
+  // series of recurring bookings, and the first answers of requests that carried an Idempotency-Key.
+  const createdAt = new Map(); // id -> ms
+  const seriesOf = new Map(); // id -> seriesId
+  const replays = []; // { path, body, headers, answer }
+  let seriesPhase = false;
 
   async function create(input) {
     const { booking } = await call('POST', '/bookings', input, 201);
     model.set(booking.id, view(booking));
+    createdAt.set(booking.id, Date.parse(booking.createdAt));
     return booking;
   }
 
@@ -107,6 +114,68 @@ async function round(stats) {
       }
     }
     await checkAvailability();
+    await checkRooms();
+    if (seriesPhase) {
+      await checkSeriesLists();
+      await checkReplays();
+      await checkAvailability([['lab', Date.parse('2027-06-01T00:00:00Z'), Date.parse('2027-07-04T00:00:00Z')],
+        ['lab', Date.parse('2027-08-01T00:00:00Z'), Date.parse('2027-08-09T00:00:00Z')]]);
+    }
+  }
+
+  // GET /rooms against the model: one entry per room key, sorted by key, with both counts, named after
+  // the earliest-created booking of the key (cancelled ones included, also without includeCancelled).
+  async function checkRooms() {
+    const groups = new Map();
+    for (const [id, item] of model) {
+      const group = groups.get(key(item.room)) ?? { first: { id, ...item }, confirmed: 0, cancelled: 0 };
+      const earlier = createdAt.get(id) < createdAt.get(group.first.id) ||
+        (createdAt.get(id) === createdAt.get(group.first.id) && id < group.first.id);
+      if (earlier) group.first = { id, ...item };
+      group[item.status] += 1;
+      groups.set(key(item.room), group);
+    }
+    const all = [...groups.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, group]) => ({ room: group.first.room, confirmed: group.confirmed, cancelled: group.cancelled }));
+    const withCancelled = await call('GET', '/rooms?includeCancelled=true', undefined, 200);
+    assert.deepEqual(withCancelled, { rooms: all }, 'GET /rooms?includeCancelled=true');
+    const plain = await call('GET', '/rooms', undefined, 200);
+    assert.deepEqual(plain, { rooms: all.filter((item) => item.confirmed > 0) }, 'GET /rooms');
+  }
+
+  const members = (seriesId) => [...model.entries()]
+    .filter(([id]) => seriesOf.get(id) === seriesId)
+    .map(([id, item]) => ({ id, ...item }))
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+
+  // GET /bookings?seriesId=... against the model, with and without includeCancelled and from.
+  async function checkSeriesLists() {
+    const cut = Date.parse('2027-06-10T00:00:00Z');
+    for (const seriesId of new Set(seriesOf.values())) {
+      const all = members(seriesId);
+      const query = `seriesId=${encodeURIComponent(seriesId)}`;
+      const shown = (list) => list.map((item) => ({ ...item, seriesId }));
+      const sameList = (body, expected, label) => {
+        assert.deepEqual(body.map(({ createdAt: _created, ...item }) => item), shown(expected), label);
+      };
+      sameList(await call('GET', `/bookings?${query}&includeCancelled=true`, undefined, 200), all, `series ${seriesId}`);
+      sameList(await call('GET', `/bookings?${query}`, undefined, 200), all.filter((item) => item.status === 'confirmed'), `confirmed of ${seriesId}`);
+      sameList(
+        await call('GET', `/bookings?${query}&includeCancelled=true&from=${new Date(cut).toISOString()}`, undefined, 200),
+        all.filter((item) => Date.parse(item.end) > cut),
+        `series ${seriesId} from the cut`,
+      );
+    }
+    assert.deepEqual(await call('GET', '/bookings?seriesId=no-such-series&includeCancelled=true', undefined, 200), []);
+  }
+
+  // A retry of a request with an Idempotency-Key returns the first answer again (also after a
+  // restart, and after the booking was cancelled), and creates nothing: checkState counted that.
+  async function checkReplays() {
+    for (const { path, body, headers, answer } of replays) {
+      assert.deepEqual(await call('POST', path, body, 201, headers), answer, `retry of ${path}`);
+    }
   }
 
   // GET /availability must match the model checked another way: every half hour of [from, to) is
@@ -115,11 +184,12 @@ async function round(stats) {
   // a padded, lower-case room name to check the room key as well.
   const TICK = HOUR / 2;
   const RANGES = [[0, 3], [5, 12], [20, 60], [0, 300]];
-  async function checkAvailability() {
-    for (const room of ROOMS) {
-      for (const [fromHour, toHour] of RANGES) {
-        const from = FIRST + fromHour * HOUR;
-        const to = FIRST + toHour * HOUR;
+  const BASE_CASES = ROOMS.flatMap((room) => RANGES.map(([fromHour, toHour]) => [room, FIRST + fromHour * HOUR, FIRST + toHour * HOUR]));
+  async function checkAvailability(cases = BASE_CASES) {
+    {
+      for (const [room, from, to] of cases) {
+        const fromHour = (from - FIRST) / HOUR;
+        const toHour = (to - FIRST) / HOUR;
         const query = `room=%20${room.toLowerCase()}%20&from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`;
         const body = await call('GET', `/availability?${query}`, undefined, 200);
         assert.equal(body.room, room.toLowerCase());
@@ -232,6 +302,126 @@ async function round(stats) {
         }
       }
     }
+    await checkState();
+    await restart();
+
+    // Recurring bookings, Idempotency-Key, series cancel and GET /rooms, all against the model.
+    // They use the room "Lab" (spelled in several ways) in June to August, away from the slots above.
+    const WEEK = 7 * 24 * HOUR;
+    const iso = (ms) => new Date(ms).toISOString();
+    const at = (text) => Date.parse(text);
+    const recurring = (extra = {}) => ({
+      room: 'Lab', title: 'Study group', start: '2027-06-01T10:00:00Z', end: '2027-06-01T11:00:00Z',
+      frequency: 'weekly', count: 4, ...extra,
+    });
+    const occurrences = (input) => {
+      const step = input.frequency === 'daily' ? 24 * HOUR : WEEK; // TIMEZONE has no daylight saving time here
+      return Array.from({ length: input.count }, (_, index) => ({
+        start: iso(at(input.start) + index * step),
+        end: iso(at(input.end) + index * step),
+      }));
+    };
+    seriesPhase = true;
+
+    async function createSeries(input, headers) {
+      const answer = await call('POST', '/bookings/recurring', input, 201, headers);
+      assert.equal(answer.bookings.length, input.count);
+      assert.deepEqual(answer.bookings.map(({ start, end }) => ({ start, end })), occurrences(input));
+      for (const booking of answer.bookings) {
+        assert.equal(booking.seriesId, answer.seriesId);
+        assert.equal(booking.status, 'confirmed');
+        model.set(booking.id, view(booking));
+        createdAt.set(booking.id, Date.parse(booking.createdAt));
+        seriesOf.set(booking.id, answer.seriesId);
+      }
+      if (headers) replays.push({ path: '/bookings/recurring', body: input, headers, answer });
+      return answer;
+    }
+
+    // Cancels a series and checks the answer and its invariant against the model.
+    async function cancelSeries(seriesId, from) {
+      const before = members(seriesId);
+      const query = from === undefined ? '' : `?from=${from}`;
+      const answer = await call('DELETE', `/bookings/series/${seriesId}${query}`, undefined, 200);
+      const already = before.filter((item) => item.status === 'cancelled');
+      const kept = before.filter((item) => item.status === 'confirmed' && from !== undefined && Date.parse(item.end) <= at(from));
+      const done = before.filter((item) => item.status === 'confirmed' && !kept.includes(item));
+      assert.equal(answer.total, before.length);
+      assert.equal(answer.cancelled, done.length);
+      assert.equal(answer.alreadyCancelled, already.length);
+      assert.equal(answer.kept, kept.length);
+      assert.equal(answer.total, answer.cancelled + answer.alreadyCancelled + answer.kept);
+      assert.deepEqual(answer.bookings.map((item) => item.id), done.map((item) => item.id));
+      assert.equal(answer.mail, undefined);
+      for (const item of done) model.get(item.id).status = 'cancelled';
+      return answer;
+    }
+
+    // A collision in the middle refuses the whole series; nothing is kept and the key is not remembered.
+    const blocker = await create({ room: 'Lab', title: 'Blocker', start: '2027-06-15T10:30:00Z', end: '2027-06-15T11:30:00Z' });
+    const headers = { 'Idempotency-Key': `series-${Math.random().toString(36).slice(2)}` };
+    const first = recurring({ room: ' LAB ' });
+    const refused = await call('POST', '/bookings/recurring', first, 409, headers);
+    assert.deepEqual(refused.conflicts, [{ occurrence: 3, ...occurrences(first)[2] }]);
+    await checkState(); // the refused series left no booking behind
+    await call('POST', '/bookings/recurring', { ...first, count: 0 }, 400);
+    await call('POST', '/bookings/recurring', { ...first, frequency: 'monthly' }, 400);
+    await checkState();
+
+    // Once the blocker is cancelled the same key and request succeed, and a retry returns the same answer.
+    await cancel(blocker.id);
+    const series = await createSeries(first, headers);
+    assert.equal(series.bookings[0].room, 'LAB', 'the room is kept as it was written, trimmed');
+    await checkState(); // also runs the retry: 201 again with the same body and no second series
+    await call('POST', '/bookings/recurring', { ...first, count: 3 }, 409, headers);
+    await call('POST', '/bookings/recurring', { ...first, title: 'Other' }, 409, headers);
+    await call('POST', '/bookings', { room: first.room, title: first.title, start: first.start, end: first.end }, 409, headers);
+    await checkState();
+
+    // The same for POST /bookings: the same key returns the first answer, another request is 409.
+    const single = { room: 'lab', title: 'One-off', start: '2027-07-01T10:00:00Z', end: '2027-07-01T11:00:00Z' };
+    const singleHeaders = { 'Idempotency-Key': `single-${Math.random().toString(36).slice(2)}` };
+    const created = await call('POST', '/bookings', single, 201, singleHeaders);
+    model.set(created.booking.id, view(created.booking));
+    createdAt.set(created.booking.id, Date.parse(created.booking.createdAt));
+    replays.push({ path: '/bookings', body: single, headers: singleHeaders, answer: created });
+    await call('POST', '/bookings', { ...single, end: '2027-07-01T12:00:00Z' }, 409, singleHeaders);
+    await call('POST', '/bookings', { ...single, title: 'another' }, 409, singleHeaders);
+    await checkState();
+    await restart(); // the remembered answers must survive a restart
+    await cancel(created.booking.id); // and stay the same after a cancel
+    await checkState();
+
+    // A second, daily series; one occurrence is cancelled on its own, then the series is cancelled from a time.
+    const daily = await createSeries(recurring({ frequency: 'daily', count: 5, start: '2027-08-01T10:00:00Z', end: '2027-08-01T11:00:00Z', title: 'Daily' }));
+    await cancel(daily.bookings[1].id);
+    await checkState();
+    const partial = await cancelSeries(daily.seriesId, '2027-08-03T10:30:00Z'); // the first occurrence ended before that time
+    assert.equal(partial.kept, 1);
+    assert.equal(partial.alreadyCancelled, 1);
+    await checkState(); // availability and rooms follow the cancelled occurrences
+    const again = await cancelSeries(daily.seriesId, '2027-08-03T10:30:00Z');
+    assert.equal(again.cancelled, 0);
+    await restart();
+
+    // Cancelling without from takes every confirmed occurrence; repeating it changes nothing.
+    const whole = await cancelSeries(daily.seriesId);
+    assert.equal(whole.kept, 0);
+    assert.equal(whole.cancelled, 1);
+    const repeat = await cancelSeries(daily.seriesId);
+    assert.equal(repeat.cancelled, 0);
+    assert.equal(repeat.alreadyCancelled, 5);
+    await call('DELETE', '/bookings/series/no-such-series', undefined, 404);
+    await call('DELETE', `/bookings/series/${daily.seriesId}?from=nonsense`, undefined, 400);
+    await checkState();
+
+    // The first series: cancel from the middle, then the rest, and free its slots for new bookings.
+    await cancel(series.bookings[0].id);
+    const middle = await cancelSeries(series.seriesId, '2027-06-10T00:00:00Z');
+    assert.deepEqual([middle.kept, middle.cancelled, middle.alreadyCancelled], [1, 2, 1]);
+    await checkState();
+    await create({ room: 'lab', title: 'After', start: '2027-06-15T10:00:00Z', end: '2027-06-15T11:00:00Z' });
+    await call('POST', '/bookings', { room: 'LAB', title: 'Clash', start: '2027-06-08T10:30:00Z', end: '2027-06-08T11:30:00Z' }, 409);
     await checkState();
     await restart();
   } finally {

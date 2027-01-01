@@ -4,9 +4,11 @@ import { createFileStorage } from './storage.js';
 import { hasControlChars } from './text.js';
 
 export class BookingError extends Error {
-  constructor(status, message) {
+  // `details` (optional, an object) is added to the fields of the JSON error answer next to `error`.
+  constructor(status, message, details) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -70,6 +72,8 @@ const roomKey = (room) => room.trim().toLowerCase();
 const PATCHABLE_FIELDS = ['room', 'title', 'start', 'end'];
 
 const RECORD_FIELDS = ['id', 'room', 'title', 'start', 'end', 'status', 'createdAt'];
+// Only the bookings of a recurring request have it. Other bookings do not have the key at all.
+const OPTIONAL_RECORD_FIELDS = ['seriesId'];
 const MAX_TIME = 8.64e15; // the largest time a Date can hold
 
 // Idempotency-Key: one string of 1 to 255 visible ASCII characters (0x21-0x7E).
@@ -79,12 +83,18 @@ export const DEFAULT_MAX_IDEMPOTENCY_KEYS = 1000;
 const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'createdAt'];
 const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
 
+// POST /bookings/recurring: the fields of the request body and the limits of `count`.
+export const RECURRENCE_FREQUENCIES = ['daily', 'weekly'];
+export const MAX_RECURRENCE_COUNT = 52;
+const SERIES_FIELDS = ['room', 'title', 'start', 'end', 'frequency', 'count'];
+const SERIES_FINGERPRINT_FIELDS = SERIES_FIELDS;
+
 // Checks one record read from the data file. Stored values are already in their final form
 // (trimmed text, times as epoch milliseconds), so nothing is cleaned up: anything that
 // POST or PATCH could not have produced is refused.
 function restoreRecord(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
-  const unknown = Object.keys(raw).find((key) => !RECORD_FIELDS.includes(key));
+  const unknown = Object.keys(raw).find((key) => !RECORD_FIELDS.includes(key) && !OPTIONAL_RECORD_FIELDS.includes(key));
   if (unknown !== undefined) throw new Error(`unknown field: ${unknown}`);
   const missing = RECORD_FIELDS.find((key) => !(key in raw));
   if (missing !== undefined) throw new Error(`missing field: ${missing}`);
@@ -103,7 +113,10 @@ function restoreRecord(raw) {
   }
   if (raw.end <= raw.start) throw new Error('end must be after start');
   if (raw.status !== 'confirmed' && raw.status !== 'cancelled') throw new Error('invalid status');
-  return Object.fromEntries(RECORD_FIELDS.map((key) => [key, raw[key]]));
+  if ('seriesId' in raw && (typeof raw.seriesId !== 'string' || raw.seriesId === '' || hasControlChars(raw.seriesId))) {
+    throw new Error('invalid seriesId');
+  }
+  return Object.fromEntries([...RECORD_FIELDS, ...OPTIONAL_RECORD_FIELDS].filter((key) => key in raw).map((key) => [key, raw[key]]));
 }
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -111,8 +124,10 @@ const hasExactFields = (value, fields) =>
   Object.keys(value).length === fields.length && fields.every((field) => field in value);
 
 // The values of a request that decide whether a retry is the same request. Unknown fields are not part of it.
+// A recurring request also has `frequency` and `count`, so a key used on one endpoint never matches the other.
 const fingerprintOf = (booking) => ({ room: booking.room, title: booking.title, start: booking.start, end: booking.end });
-const sameFingerprint = (a, b) => a.room === b.room && a.title === b.title && a.start === b.start && a.end === b.end;
+const sameFingerprint = (a, b) =>
+  Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((field) => a[field] === b[field]);
 
 // Checks one Idempotency-Key record read from the data file. `restoredBookings` holds the bookings
 // already checked, so the record must point at one of them.
@@ -124,10 +139,15 @@ function restoreKeyRecord(raw, restoredBookings) {
   if (missing !== undefined) throw new Error(`missing field: ${missing}`);
   if (typeof raw.key !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(raw.key)) throw new Error('invalid key');
   const { fingerprint } = raw;
+  const isSeries = isPlainObject(fingerprint) && hasExactFields(fingerprint, SERIES_FINGERPRINT_FIELDS);
   if (
-    !isPlainObject(fingerprint) || !hasExactFields(fingerprint, FINGERPRINT_FIELDS) ||
+    !isPlainObject(fingerprint) || (!isSeries && !hasExactFields(fingerprint, FINGERPRINT_FIELDS)) ||
     typeof fingerprint.room !== 'string' || typeof fingerprint.title !== 'string' ||
-    !Number.isSafeInteger(fingerprint.start) || !Number.isSafeInteger(fingerprint.end)
+    !Number.isSafeInteger(fingerprint.start) || !Number.isSafeInteger(fingerprint.end) ||
+    (isSeries && (
+      !RECURRENCE_FREQUENCIES.includes(fingerprint.frequency) ||
+      !Number.isInteger(fingerprint.count) || fingerprint.count < 1 || fingerprint.count > MAX_RECURRENCE_COUNT
+    ))
   ) {
     throw new Error('invalid fingerprint');
   }
@@ -135,8 +155,18 @@ function restoreKeyRecord(raw, restoredBookings) {
     throw new Error('bookingId does not match a booking');
   }
   // The answer is whatever the caller built for the booking; it must at least be that booking's answer.
+  // For a recurring request it holds one booking per occurrence, and `bookingId` is the first one.
   const { response } = raw;
-  if (!isPlainObject(response) || !isPlainObject(response.booking) || response.booking.id !== raw.bookingId) {
+  if (!isPlainObject(response)) throw new Error('invalid response');
+  if (isSeries) {
+    if (
+      !Array.isArray(response.bookings) || response.bookings.length !== fingerprint.count ||
+      !response.bookings.every((item) => isPlainObject(item) && restoredBookings.has(item.id)) ||
+      response.bookings[0].id !== raw.bookingId
+    ) {
+      throw new Error('invalid response');
+    }
+  } else if (!isPlainObject(response.booking) || response.booking.id !== raw.bookingId) {
     throw new Error('invalid response');
   }
   if (!Number.isSafeInteger(raw.createdAt) || Math.abs(raw.createdAt) > MAX_TIME) throw new Error('invalid createdAt');
@@ -262,7 +292,7 @@ export function createStore({
 
   // Only confirmed bookings block a room. `ignoreId` lets an update skip the booking being changed,
   // so it may overlap its own previous time.
-  function assertNoConflict(candidate, ignoreId) {
+  function hasConflict(candidate, ignoreId) {
     for (const other of bookings.values()) {
       if (
         other.id !== ignoreId &&
@@ -270,9 +300,51 @@ export function createStore({
         roomKey(other.room) === roomKey(candidate.room) &&
         overlaps(candidate, other)
       ) {
-        throw new BookingError(409, 'the room is already booked at that time');
+        return true;
       }
     }
+    return false;
+  }
+
+  function assertNoConflict(candidate, ignoreId) {
+    if (hasConflict(candidate, ignoreId)) {
+      throw new BookingError(409, 'the room is already booked at that time');
+    }
+  }
+
+  // Adds new bookings and, with a key, its record, then saves everything once. When saving fails,
+  // all of it is undone together (the error is thrown again by `persist`). `response` is the
+  // answer already built for the request; `fingerprint` says what the request was.
+  function addBookings(added, { idempotencyKey, fingerprint, response, time }) {
+    const keysBefore = new Map(idempotencyKeys);
+    for (const booking of added) bookings.set(booking.id, booking);
+    if (idempotencyKey !== undefined) {
+      idempotencyKeys.delete(idempotencyKey); // an expired record with the same key
+      idempotencyKeys.set(idempotencyKey, {
+        key: idempotencyKey,
+        fingerprint,
+        bookingId: added[0].id,
+        response: structuredClone(response),
+        createdAt: time,
+      });
+    }
+    pruneKeys(time);
+    persist(() => {
+      for (const booking of added) bookings.delete(booking.id);
+      putBackKeys(keysBefore);
+    });
+  }
+
+  // The stored answer of a key that is still live, when the request is the same one as the first
+  // call. The same key with another request is a 409. `undefined` when the key is new or expired.
+  function replayOf(idempotencyKey, fingerprint, time) {
+    if (idempotencyKey === undefined) return undefined;
+    const known = liveKeyRecord(idempotencyKey, time);
+    if (!known) return undefined;
+    if (!sameFingerprint(known.fingerprint, fingerprint)) {
+      throw new BookingError(409, 'Idempotency-Key was already used with a different request.');
+    }
+    return { replayed: true, response: structuredClone(known.response) };
   }
 
   // Validates and stores one booking. With `idempotencyKey` the first successful call is kept with its
@@ -293,35 +365,73 @@ export function createStore({
     if (booking.end <= booking.start) {
       throw new BookingError(400, 'end must be after start');
     }
-    if (idempotencyKey !== undefined) {
-      const known = liveKeyRecord(idempotencyKey, time);
-      if (known) {
-        if (!sameFingerprint(known.fingerprint, fingerprintOf(booking))) {
-          throw new BookingError(409, 'Idempotency-Key was already used with a different request.');
-        }
-        return { booking: undefined, replayed: true, response: structuredClone(known.response) };
-      }
-    }
+    const replay = replayOf(idempotencyKey, fingerprintOf(booking), time);
+    if (replay) return { booking: undefined, ...replay };
     assertNoConflict(booking);
     const response = respond({ ...booking });
-    const keysBefore = new Map(idempotencyKeys);
-    bookings.set(booking.id, booking);
-    if (idempotencyKey !== undefined) {
-      idempotencyKeys.delete(idempotencyKey); // an expired record with the same key
-      idempotencyKeys.set(idempotencyKey, {
-        key: idempotencyKey,
-        fingerprint: fingerprintOf(booking),
-        bookingId: booking.id,
-        response: structuredClone(response),
-        createdAt: time,
-      });
-    }
-    pruneKeys(time);
-    persist(() => {
-      bookings.delete(booking.id);
-      putBackKeys(keysBefore);
-    });
+    addBookings([booking], { idempotencyKey, fingerprint: fingerprintOf(booking), response, time });
     return { booking: { ...booking }, replayed: false, response: structuredClone(response) };
+  }
+
+  // Validates and stores the bookings of one recurring request: all of them or none. The body has
+  // `room`, `title`, `start`, `end` (the first occurrence), `frequency` and `count`, and nothing else.
+  // `expand({ start, end, frequency, count })` returns the `{ start, end }` of every occurrence (the
+  // caller knows the time zone) or throws a 400. A stored answer for the same key is returned before
+  // that, so a retry gets the first answer whatever has changed since. Every occurrence is checked
+  // against the confirmed bookings before anything is stored, and all conflicts are reported. The
+  // bookings share a `seriesId`, are saved together with one `persist`, and are undone together.
+  // `respond({ seriesId, bookings })` builds the answer before anything changes.
+  function insertSeries(input, { idempotencyKey, expand, respond }) {
+    const time = now();
+    if (!isPlainObject(input)) throw new BookingError(400, 'request body must be a JSON object');
+    const unknown = Object.keys(input).find((key) => !SERIES_FIELDS.includes(key));
+    if (unknown !== undefined) throw new BookingError(400, `unknown field: ${unknown}`);
+    const request = {
+      room: parseText(input.room, 'room'),
+      title: parseText(input.title, 'title'),
+      start: parseTime(input.start, 'start'),
+      end: parseTime(input.end, 'end'),
+    };
+    if (request.end <= request.start) {
+      throw new BookingError(400, 'end must be after start');
+    }
+    if (!RECURRENCE_FREQUENCIES.includes(input.frequency)) {
+      throw new BookingError(400, `frequency must be one of: ${RECURRENCE_FREQUENCIES.join(', ')}`);
+    }
+    if (!Number.isInteger(input.count) || input.count < 1 || input.count > MAX_RECURRENCE_COUNT) {
+      throw new BookingError(400, `count must be an integer from 1 to ${MAX_RECURRENCE_COUNT}`);
+    }
+    const fingerprint = { ...request, frequency: input.frequency, count: input.count };
+    const replay = replayOf(idempotencyKey, fingerprint, time);
+    if (replay) return replay;
+
+    const seriesId = randomUUID();
+    const added = expand(fingerprint).map((occurrence) => ({
+      id: randomUUID(),
+      room: request.room,
+      title: request.title,
+      start: occurrence.start,
+      end: occurrence.end,
+      status: 'confirmed',
+      createdAt: time,
+      seriesId,
+    }));
+    const conflicts = [];
+    added.forEach((booking, index) => {
+      if (hasConflict(booking)) {
+        conflicts.push({
+          occurrence: index + 1,
+          start: new Date(booking.start).toISOString(),
+          end: new Date(booking.end).toISOString(),
+        });
+      }
+    });
+    if (conflicts.length > 0) {
+      throw new BookingError(409, 'the room is already booked at that time', { conflicts });
+    }
+    const response = respond({ seriesId, bookings: added.map((booking) => ({ ...booking })) });
+    addBookings(added, { idempotencyKey, fingerprint, response, time });
+    return { replayed: false, response: structuredClone(response) };
   }
 
   return {
@@ -333,6 +443,11 @@ export function createStore({
     createOnce(input, options) {
       const { replayed, response } = insert(input, options);
       return { replayed, response };
+    },
+
+    // Same result as `createOnce`, for a recurring request (see `insertSeries`).
+    createSeries(input, options) {
+      return insertSeries(input, options);
     },
 
     // Changes room, title, start and/or end of a confirmed booking. Everything is checked on a

@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
 import { bookingsToIcs } from './ics.js';
-import { confirmationMail } from './mail.js';
+import { confirmationMail, seriesConfirmationMail } from './mail.js';
+import { expandRecurrence } from './recurrence.js';
 import { BookingError, createStore, IDEMPOTENCY_KEY_PATTERN, parseTime } from './store.js';
 import { hasControlChars } from './text.js';
 
@@ -198,6 +199,21 @@ export function createApp({
         slots,
       }];
     }
+    // Several bookings of one room at once, all or none. Must come before the generic /bookings/:id match.
+    if (pathname === '/bookings/recurring' && request.method === 'POST') {
+      const idempotencyKey = readIdempotencyKey(request);
+      const input = await readJson(request);
+      const { response } = store.createSeries(input, {
+        idempotencyKey,
+        expand: (series) => expandRecurrence({ ...series, timeZone }),
+        respond: ({ seriesId, bookings }) => ({
+          seriesId,
+          bookings: bookings.map(toJson),
+          mail: seriesConfirmationMail(bookings, { from, timeZone }),
+        }),
+      });
+      return [201, response];
+    }
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];
       if (request.method === 'POST') {
@@ -248,6 +264,7 @@ export function createApp({
       status = error instanceof BookingError ? error.status : 500;
       headers = JSON_HEADERS;
       body = { error: status === 500 ? 'internal error' : error.message };
+      if (error instanceof BookingError && error.details) body = { ...body, ...error.details };
     }
     response.writeHead(status, headers);
     response.end(typeof body === 'string' ? body : JSON.stringify(body));

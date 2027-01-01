@@ -12,6 +12,8 @@ The server has no runtime dependencies.
 
 Windows works too.
 
+A terminal is enough.
+
 ## Quick start
 
 The whole setup takes a minute.

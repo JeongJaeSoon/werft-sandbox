@@ -26,6 +26,7 @@ The server listens on 127.0.0.1 only and has no authentication.
 | --- | --- | --- |
 | `POST` | `/bookings` | Creates a booking and returns it with the confirmation mail (no mail is sent). `409` if the room is taken. |
 | `GET` | `/bookings` | Lists active (`confirmed`) bookings. Cancelled bookings are left out unless the query is `?includeCancelled=true`. Add `?room=<name>` to list one room only (see below). |
+| `GET` | `/bookings/:id` | Returns one booking, cancelled ones included (see below). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking. |
 
@@ -37,6 +38,14 @@ curl -X POST http://127.0.0.1:3000/bookings \
 Room names are compared case-insensitively and without surrounding spaces, so `A`, `a` and ` a ` are the same room: booking `a` while `A` is taken at that time gives `409`. A booking keeps the room name as it was last written, when it was created or updated.
 
 `GET /bookings?room=A` lists only that room's bookings, matching the name the same way (`room=a` finds the same bookings). It combines with `includeCancelled=true`. An empty or blank `room`, or `room` given more than once, is a `400`. A room with no bookings gives `200` and `[]`.
+
+### Reading one booking
+
+`GET /bookings/:id` answers `200` with the booking object itself (not wrapped in `{ booking, mail }`). A cancelled booking is returned too, with `status` set to `cancelled`; unlike the list, it is not hidden. An unknown id gives `404` with `{"error":"booking not found"}`.
+
+```sh
+curl http://127.0.0.1:3000/bookings/<id>
+```
 
 ### Updating a booking
 

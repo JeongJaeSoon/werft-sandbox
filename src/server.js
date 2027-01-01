@@ -114,12 +114,22 @@ function parseIncludeCancelled(searchParams) {
   return searchParams.get('includeCancelled') === 'true';
 }
 
+// `seriesId` is optional and compared exactly (no trimming or case folding). An empty or blank value
+// or a repeated one is a 400.
+function parseSeriesIdParam(searchParams) {
+  const values = searchParams.getAll('seriesId');
+  if (values.length > 1) throw new BookingError(400, 'seriesId may be given only once');
+  if (values.length === 1 && values[0].trim() === '') throw new BookingError(400, 'seriesId must not be empty');
+  return values[0];
+}
+
 // Shared by GET /bookings, GET /bookings.csv and GET /bookings.ics so all validate the query the same way.
 function parseListQuery(searchParams) {
   const includeCancelled = parseIncludeCancelled(searchParams);
   const room = parseRoomParam(searchParams);
+  const seriesId = parseSeriesIdParam(searchParams);
   const { from, to } = parseRange(searchParams);
-  return { includeCancelled, room, from, to };
+  return { includeCancelled, room, seriesId, from, to };
 }
 
 // GET /availability needs the room and both times. Cancelled bookings never block a room, so
@@ -229,6 +239,14 @@ export function createApp({
         });
         return [201, response];
       }
+    }
+    // Cancels a whole series. `from` is checked before the series is looked up, so a bad `from` is a 400
+    // even for an unknown series. Only DELETE; other methods fall through to the 404 below.
+    const seriesMatch = pathname.match(/^\/bookings\/series\/([^/]+)$/);
+    if (seriesMatch && request.method === 'DELETE') {
+      const from = parseTimeParam(searchParams, 'from');
+      const { bookings, ...counts } = store.cancelSeries(seriesMatch[1], { from });
+      return [200, { seriesId: seriesMatch[1], ...counts, bookings: bookings.map(toJson) }];
     }
     // Must come before the generic /bookings/:id match, which would otherwise read "<id>.ics" as an id.
     const icsMatch = pathname.match(/^\/bookings\/([^/]+)\.ics$/);

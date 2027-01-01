@@ -81,7 +81,7 @@ curl -X POST http://127.0.0.1:3000/bookings/recurring \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00","frequency":"weekly","count":3}'
 ```
 
-The answer is `201` with a `seriesId`, the `bookings` (one per occurrence, each with that `seriesId`) and one summary `mail`. Occurrences keep the local time of day in `TIMEZONE`, also when the clocks change. If one occurrence collides with an existing booking, nothing is booked and the `409` lists every colliding occurrence in `conflicts`. Each occurrence can then be changed or cancelled like any other booking; there is no request for a whole series yet. Details are in [docs/booking.md](docs/booking.md#recurring-bookings).
+The answer is `201` with a `seriesId`, the `bookings` (one per occurrence, each with that `seriesId`) and one summary `mail`. Occurrences keep the local time of day in `TIMEZONE`, also when the clocks change. If one occurrence collides with an existing booking, nothing is booked and the `409` lists every colliding occurrence in `conflicts`. Each occurrence can be changed or cancelled like any other booking. `GET /bookings?seriesId=$SERIES_ID&includeCancelled=true` lists a whole series, and `DELETE /bookings/series/$SERIES_ID` cancels its confirmed occurrences at once (add `?from=<time>` to keep the ones that end at or before it). Details are in [docs/booking.md](docs/booking.md#recurring-bookings).
 
 To see when room `A` is still free, ask for the free slots in a time range (`room`, `from` and `to` are all required):
 

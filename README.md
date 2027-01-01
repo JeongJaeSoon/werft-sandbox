@@ -89,7 +89,7 @@ If something goes wrong, the answer is a JSON object such as `{"error":"the room
 
 ## Keeping bookings across restarts
 
-Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist). Bookings are then loaded at startup and saved atomically after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
+Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist; the path itself must not be a symbolic link). Bookings are then loaded at startup and saved atomically after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
 
 ## Test
 

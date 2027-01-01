@@ -378,3 +378,80 @@ test('GET /bookings still answers JSON with the same query checks', async () => 
   assert.equal(ok.headers.get('content-type'), 'application/json');
   assert.deepEqual(await ok.json(), []);
 });
+
+// Range filter on GET /bookings and GET /bookings.csv.
+const bookRange = async (room, hour, endHour = hour + 1) => (await (await post(JSON.stringify({
+  room,
+  title: `R${hour}`,
+  start: `2027-06-01T${String(hour).padStart(2, '0')}:00:00+09:00`,
+  end: `2027-06-01T${String(endHour).padStart(2, '0')}:00:00+09:00`,
+}))).json()).booking;
+
+const DAY = 'from=2027-06-01T10:00:00%2B09:00&to=2027-06-01T14:00:00%2B09:00';
+
+test('GET /bookings filters by from and to with half-open overlap, sorted by start', async () => {
+  const late = await bookRange('Range-A', 13, 14);
+  const early = await bookRange('Range-A', 10, 11);
+  await bookRange('Range-A', 8, 10); // ends exactly at from
+  await bookRange('Range-A', 14, 16); // starts exactly at to
+  const middle = await bookRange('Range-A', 11, 12);
+
+  const listed = await (await fetch(`${base}/bookings?room=Range-A&${DAY}`)).json();
+  assert.deepEqual(listed.map((item) => item.id), [early.id, middle.id, late.id]);
+
+  // The same instants written with other offsets give the same result.
+  const utc = await (await fetch(`${base}/bookings?room=Range-A&from=2027-06-01T01:00:00Z&to=2027-06-01T05:00:00Z`)).json();
+  assert.deepEqual(utc.map((item) => item.id), [early.id, middle.id, late.id]);
+
+  const fromOnly = await (await fetch(`${base}/bookings?room=Range-A&from=2027-06-01T12:00:00%2B09:00`)).json();
+  assert.equal(fromOnly.length, 2);
+  const toOnly = await (await fetch(`${base}/bookings?room=Range-A&to=2027-06-01T10:00:00%2B09:00`)).json();
+  assert.equal(toOnly.length, 1);
+});
+
+test('GET /bookings.csv filters and sorts like GET /bookings', async () => {
+  const b = await bookRange('Range-B', 12, 13);
+  const a = await bookRange('Range-B', 10, 11);
+  const gone = await bookRange('Range-B', 11, 12);
+  await fetch(`${base}/bookings/${gone.id}`, { method: 'DELETE' });
+  await bookRange('Range-B', 16, 17);
+
+  for (const extra of ['', '&includeCancelled=true']) {
+    const json = await (await fetch(`${base}/bookings?room=Range-B&${DAY}${extra}`)).json();
+    const lines = await csvLines(await fetch(`${base}/bookings.csv?room=Range-B&${DAY}${extra}`));
+    assert.deepEqual(lines.slice(1).map((line) => line.split(',')[0]), json.map((item) => item.id), extra);
+  }
+  const lines = await csvLines(await fetch(`${base}/bookings.csv?room=Range-B&${DAY}`));
+  assert.deepEqual(lines.slice(1).map((line) => line.split(',')[0]), [a.id, b.id]);
+});
+
+test('GET /bookings without a range is also sorted by start', async () => {
+  const later = await bookRange('Range-C', 15);
+  const sooner = await bookRange('Range-C', 9);
+  const listed = await (await fetch(`${base}/bookings?room=Range-C`)).json();
+  assert.deepEqual(listed.map((item) => item.id), [sooner.id, later.id]);
+});
+
+test('a bad from or to is a JSON 400 on both list endpoints', async () => {
+  const cases = {
+    'from=nope': /from must be an ISO 8601/,
+    'to=2027-06-01T10:00:00': /to must be an ISO 8601/,
+    'from=2027-02-30T10:00:00Z': /from must be an ISO 8601/,
+    'to=2027-06-01T24:00:00Z': /to must be an ISO 8601/,
+    'from=2027-06-01T10:00:00+09:00': /from must be an ISO 8601/, // "+" is read as a space
+    'from=': /from must not be empty/,
+    'to=%20': /to must not be empty/,
+    'from=2027-06-01T10:00:00Z&from=2027-06-01T11:00:00Z': /from may be given only once/,
+    'to=2027-06-01T10:00:00Z&to=2027-06-01T11:00:00Z': /to may be given only once/,
+    'from=2027-06-01T10:00:00Z&to=2027-06-01T10:00:00Z': /to must be after from/,
+    'from=2027-06-01T11:00:00Z&to=2027-06-01T10:00:00Z': /to must be after from/,
+  };
+  for (const [query, pattern] of Object.entries(cases)) {
+    for (const path of ['/bookings', '/bookings.csv']) {
+      const response = await fetch(`${base}${path}?${query}`);
+      assert.equal(response.status, 400, `${path}?${query}`);
+      assert.equal(response.headers.get('content-type'), 'application/json');
+      assert.match((await response.json()).error, pattern, `${path}?${query}`);
+    }
+  }
+});

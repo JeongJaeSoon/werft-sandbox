@@ -39,6 +39,9 @@ const record = (extra = {}) => ({
 });
 
 const writeData = (file, bookings) => fs.writeFileSync(file, JSON.stringify({ version: 1, bookings }));
+// Error codes that mean symbolic links are not supported or not allowed here (for example
+// Windows without the privilege, or a file system without links).
+const SYMLINK_UNSUPPORTED = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 const leftovers = (dir) => fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'));
 
 test('blank DATA_FILE keeps the store in memory only', () => {
@@ -95,6 +98,46 @@ test('refuses to start on an unusable path', () => {
     assert.throws(() => createStore({ dataFile: path.join(locked, 'b.json') }), /not writable/);
     fs.chmodSync(locked, 0o700);
   }
+});
+
+test('refuses a DATA_FILE that is a symbolic link, also a broken one, and changes nothing', (t) => {
+  const dir = freshDir();
+  const real = path.join(dir, 'real.json');
+  writeData(real, [record()]);
+  const link = path.join(dir, 'link.json');
+  const broken = path.join(dir, 'broken.json');
+  try {
+    fs.symlinkSync(real, link);
+    fs.symlinkSync(path.join(dir, 'missing.json'), broken);
+  } catch (error) {
+    // Skip only when this environment cannot create symbolic links; anything else fails the test.
+    if (!SYMLINK_UNSUPPORTED.has(error.code)) throw error;
+    t.skip(`cannot create symbolic links: ${error.code}`);
+    return;
+  }
+  const before = fs.readFileSync(real, 'utf8');
+  for (const file of [link, broken]) {
+    assert.throws(() => createStore({ dataFile: file }), /symbolic link/);
+  }
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(link), real);
+  assert.equal(fs.readFileSync(real, 'utf8'), before);
+  assert.equal(fs.lstatSync(broken).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(broken), path.join(dir, 'missing.json'));
+  assert.equal(fs.existsSync(path.join(dir, 'missing.json')), false);
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test('still accepts a regular file and a path that does not exist yet', () => {
+  const dir = freshDir();
+  const existing = path.join(dir, 'existing.json');
+  writeData(existing, [record()]);
+  assert.equal(createStore({ dataFile: existing }).list().length, 1);
+  const fresh = path.join(dir, 'fresh.json');
+  const store = createStore({ dataFile: fresh });
+  assert.equal(fs.existsSync(fresh), false);
+  store.create(slot('10:00', '11:00'));
+  assert.equal(fs.lstatSync(fresh).isFile(), true);
 });
 
 test('refuses to start on an empty, corrupt or malformed file', () => {

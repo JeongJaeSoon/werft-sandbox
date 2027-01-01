@@ -17,6 +17,8 @@ export class StorageError extends Error {}
 // goes to a temporary file in the same directory, is flushed with fsync and is then renamed over the
 // real file, so a crash leaves either the old or the new file, never half of one.
 // Only one server process may use a file at a time: there is no lock.
+// A `DATA_FILE` that is a symbolic link is refused at startup, because the atomic save
+// replaces the path with a regular file and would silently swap the link for a copy.
 // `fs` can be replaced in tests to make a step fail.
 export function createFileStorage(file, { fs = nodeFs } = {}) {
   const target = path.resolve(file);
@@ -38,11 +40,15 @@ export function createFileStorage(file, { fs = nodeFs } = {}) {
   }
   let targetStat = null;
   try {
-    targetStat = fs.statSync(target);
+    // lstat, not stat: a symbolic link is refused (also a broken one) and never followed.
+    targetStat = fs.lstatSync(target);
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`cannot read DATA_FILE ${target}: ${error.message}`);
   }
   if (targetStat) {
+    if (targetStat.isSymbolicLink()) {
+      throw new Error(`DATA_FILE is a symbolic link, use the path of the real file instead: ${target}`);
+    }
     if (!targetStat.isFile()) throw new Error(`DATA_FILE is not a regular file: ${target}`);
     try {
       fs.accessSync(target, nodeFs.constants.R_OK | nodeFs.constants.W_OK);

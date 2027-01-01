@@ -1,3 +1,5 @@
+import { stripControlChars } from './text.js';
+
 function formatDate(ms, timeZone) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -11,7 +13,7 @@ function formatDate(ms, timeZone) {
 
 export function confirmationSubject(booking, timeZone = 'UTC') {
   const date = formatDate(booking.start, timeZone);
-  return `[Study meetup] ${booking.title} on ${date} is confirmed`;
+  return `[Study meetup] ${stripControlChars(booking.title)} on ${date} is confirmed`;
 }
 
 export function confirmationMail(booking, { from, timeZone }) {
@@ -19,6 +21,6 @@ export function confirmationMail(booking, { from, timeZone }) {
   return {
     from,
     subject: confirmationSubject(booking, timeZone),
-    text: `Room ${booking.room}, ${time.format(booking.start)}-${time.format(booking.end)} (${timeZone})`,
+    text: `Room ${stripControlChars(booking.room)}, ${time.format(booking.start)}-${time.format(booking.end)} (${timeZone})`,
   };
 }

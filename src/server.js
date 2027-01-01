@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { bookingsToCsv } from './csv.js';
 import { confirmationMail } from './mail.js';
 import { BookingError, createStore, parseTime } from './store.js';
+import { hasControlChars } from './text.js';
 
 const MAX_BODY_BYTES = 10_000;
 
@@ -35,6 +36,16 @@ const DEFAULT_TIME_ZONE = 'Asia/Seoul';
 // An empty value (for example `TIMEZONE=` in .env) means "not set".
 function textOrDefault(value, fallback) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback;
+}
+
+// An empty value falls back to the default (see textOrDefault). A value that is set must look like
+// `name@domain` with no spaces or control characters, so it can never break a mail header.
+function resolveFrom(value) {
+  const from = textOrDefault(value, DEFAULT_FROM);
+  if (hasControlChars(from) || !/^[^\s@<>]+@[^\s@<>]+$/.test(from)) {
+    throw new Error(`invalid MAIL_FROM: ${JSON.stringify(from)} (use an address such as meetups@example.com)`);
+  }
+  return from;
 }
 
 function resolveTimeZone(value) {
@@ -86,7 +97,7 @@ export function createApp({
 } = {}) {
   // Resolve once at startup so a bad setting fails here, not in the middle of a POST
   // after the booking has already been stored.
-  from = textOrDefault(from, DEFAULT_FROM);
+  from = resolveFrom(from);
   timeZone = resolveTimeZone(timeZone);
 
   async function route(request) {

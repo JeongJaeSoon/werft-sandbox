@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { overlaps } from './overlap.js';
+import { hasControlChars } from './text.js';
 
 export class BookingError extends Error {
   constructor(status, message) {
@@ -42,11 +43,23 @@ export function parseTime(value, field) {
   return time;
 }
 
+export const MAX_TEXT_LENGTH = 200;
+
+// `room` and `title` end up in the mail subject and body, so control characters
+// (\r, \n, tab, ...) are refused instead of being cleaned up. The check runs before trimming,
+// so a trailing line break is refused too. The length limit counts characters after trimming.
 function parseText(value, field) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new BookingError(400, `${field} is required`);
   }
-  return value.trim();
+  if (hasControlChars(value)) {
+    throw new BookingError(400, `${field} must not contain control characters`);
+  }
+  const text = value.trim();
+  if ([...text].length > MAX_TEXT_LENGTH) {
+    throw new BookingError(400, `${field} must be at most ${MAX_TEXT_LENGTH} characters`);
+  }
+  return text;
 }
 
 // Room names are compared case-insensitively, so "A" and "a" are the same room.

@@ -455,3 +455,57 @@ test('a bad from or to is a JSON 400 on both list endpoints', async () => {
     }
   }
 });
+
+const validBody = (overrides = {}) => ({
+  room: 'Ctl Room',
+  title: 'Control characters',
+  start: '2027-05-01T10:00:00+09:00',
+  end: '2027-05-01T11:00:00+09:00',
+  ...overrides,
+});
+
+async function errorOf(response) {
+  assert.equal(response.status, 400);
+  return (await response.json()).error;
+}
+
+test('POST refuses control characters and over-long room and title', async () => {
+  for (const field of ['room', 'title']) {
+    for (const bad of ['a\nb', 'a\r\nBcc: x', 'a\tb', 'a\x00b', 'a\x7fb', 'trailing\n']) {
+      const error = await errorOf(await post(JSON.stringify(validBody({ [field]: bad }))));
+      assert.equal(error, `${field} must not contain control characters`);
+    }
+    const tooLong = await errorOf(await post(JSON.stringify(validBody({ [field]: 'x'.repeat(201) }))));
+    assert.equal(tooLong, `${field} must be at most 200 characters`);
+  }
+});
+
+test('POST accepts 200 characters after trimming', async () => {
+  const response = await post(JSON.stringify(validBody({ room: ` ${'r'.repeat(200)} `, title: 't'.repeat(200) })));
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).booking.room, 'r'.repeat(200));
+});
+
+test('PATCH refuses control characters and over-long room and title', async () => {
+  const created = await post(JSON.stringify(validBody({ room: 'Patch Ctl Room' })));
+  const { booking } = await created.json();
+  for (const field of ['room', 'title']) {
+    assert.equal(
+      await errorOf(await patch(booking.id, JSON.stringify({ [field]: 'a\r\nb' }))),
+      `${field} must not contain control characters`,
+    );
+    assert.equal(
+      await errorOf(await patch(booking.id, JSON.stringify({ [field]: 'x'.repeat(201) }))),
+      `${field} must be at most 200 characters`,
+    );
+  }
+  const unchanged = await (await fetch(`${base}/bookings/${booking.id}`)).json();
+  assert.equal(unchanged.room, 'Patch Ctl Room');
+  assert.equal(unchanged.title, 'Control characters');
+});
+
+test('refuses to start with an invalid sender', () => {
+  for (const from of ['no-at-sign', 'a b@example.com', 'a@example.com\r\nBcc: x@example.com', 'a@b@c', 'a\x00@example.com', '@example.com', 'a@']) {
+    assert.throws(() => createApp({ from }), /invalid MAIL_FROM/, JSON.stringify(from));
+  }
+});

@@ -12,7 +12,7 @@ The server has no runtime dependencies.
 
 Windows works too.
 
-A terminal is enough.
+A terminal is enough (no IDE needed).
 
 ## Quick start
 

@@ -127,3 +127,5 @@ SOAK_PERSIST=1 npm run test:soak   # the same, with a DATA_FILE and restarts
 - [AGENTS.md](AGENTS.md): layout, commands, behaviour rules and conventions for contributors and coding agents.
 
 회의는 매주 월요일에 합니다.
+
+회의실은 3층입니다.

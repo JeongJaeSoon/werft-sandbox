@@ -15,6 +15,15 @@ export function etagOf(bookingJson) {
   return `"${digest.subarray(0, 16).toString('base64url')}"`;
 }
 
+// The strong ETag of the calendar file of one booking (GET /bookings/:id.ics): the first 16 bytes of the SHA-256
+// of the rendered UTF-8 text, in base64url and double quotes. The text is the body the GET sends, so the ETag
+// follows every change that shows in the file (title, room, times, status). It is a hash of other bytes than
+// `etagOf`, so the two never match for the same booking. Nothing is stored here either.
+export function etagOfIcs(text) {
+  const digest = createHash('sha256').update(text, 'utf8').digest();
+  return `"${digest.subarray(0, 16).toString('base64url')}"`;
+}
+
 // One list item of If-Match: `*`, or an entity-tag (`"..."`, optionally weak as `W/"..."`). The characters
 // inside the quotes are RFC 9110 `etagc`: no space, no control character and no double quote.
 const ITEM = /\*|(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"/y;

@@ -424,6 +424,123 @@ async function round(stats) {
     await call('POST', '/bookings', { room: 'LAB', title: 'Clash', start: '2027-06-08T10:30:00Z', end: '2027-06-08T11:30:00Z' }, 409);
     await checkState();
     await restart();
+
+    // Pruning old bookings. They live in the rooms "Archive" (spelled in several ways) and "ArchiveK" in 2020,
+    // far from everything above, and `before` is a fixed date in 2021, so the bookings of the other phases
+    // are never candidates whatever the date of the run. The model decides what may go: the candidates
+    // (end <= before, and cancelled unless the scope is "all") minus the bookings that a live
+    // Idempotency-Key record points at. Those stay, and their retries still get the first answer.
+    const BEFORE = '2021-01-01T00:00:00Z';
+    const protectedIds = new Set();
+    const archive = (index) => ({
+      room: ['Archive', 'archive', ' ARCHIVE '][index % 3],
+      title: `Old ${index}`,
+      start: iso(at('2020-01-01T00:00:00Z') + index * 2 * HOUR),
+      end: iso(at('2020-01-01T00:00:00Z') + index * 2 * HOUR + HOUR),
+    });
+    const archived = [];
+    for (let index = 0; index < 12; index += 1) {
+      archived.push(await create(archive(index)));
+      if (index % 3 === 0) await cancel(archived[index].id);
+    }
+    const oldSeries = await createSeries({
+      room: 'Archive', title: 'Old weekly', start: '2020-03-04T10:00:00Z', end: '2020-03-04T11:00:00Z', frequency: 'weekly', count: 4,
+    });
+    // Booked with a key and then cancelled: old enough, but the key record is still live.
+    const keyedHeaders = { 'Idempotency-Key': 'archive-single' };
+    const keyed = await call('POST', '/bookings', archive(20), 201, keyedHeaders);
+    model.set(keyed.booking.id, view(keyed.booking));
+    createdAt.set(keyed.booking.id, Date.parse(keyed.booking.createdAt));
+    replays.push({ path: '/bookings', body: archive(20), headers: keyedHeaders, answer: keyed });
+    protectedIds.add(keyed.booking.id);
+    await cancel(keyed.booking.id);
+    const keyedSeries = await createSeries({
+      room: 'ArchiveK', title: 'Old keyed', start: '2020-05-06T10:00:00Z', end: '2020-05-06T11:00:00Z', frequency: 'weekly', count: 3,
+    }, { 'Idempotency-Key': 'archive-series' });
+    for (const item of keyedSeries.bookings) protectedIds.add(item.id);
+    await cancelSeries(keyedSeries.seriesId);
+    // A cancelled booking that has not happened yet is never pruned.
+    const future = await create({ room: 'Archive', title: 'Not yet', start: '2027-09-01T10:00:00Z', end: '2027-09-01T11:00:00Z' });
+    await cancel(future.id);
+    await checkState();
+
+    async function prune(body) {
+      const before = at(body.before);
+      const scope = body.scope ?? 'cancelled';
+      const candidates = [...model.entries()].filter(
+        ([, item]) => Date.parse(item.end) <= before && (scope === 'all' || item.status === 'cancelled'),
+      );
+      const targets = candidates.filter(([id]) => !protectedIds.has(id));
+      const answer = await call('POST', '/bookings/prune', body, 200);
+      assert.deepEqual({ ...answer, bookings: undefined }, {
+        before: iso(before),
+        scope,
+        dryRun: body.dryRun ?? false,
+        matched: candidates.length,
+        protected: candidates.length - targets.length,
+        pruned: targets.length,
+        bookings: undefined,
+        bookingsTruncated: false,
+      }, `prune ${JSON.stringify(body)}`);
+      assert.deepEqual(answer.bookings.map((item) => item.id).sort(), targets.map(([id]) => id).sort());
+      const starts = answer.bookings.map((item) => Date.parse(item.start));
+      assert.deepEqual(starts, [...starts].sort((a, b) => a - b), 'pruned bookings are listed by start');
+      if (!body.dryRun) {
+        for (const [id] of targets) {
+          model.delete(id);
+          createdAt.delete(id);
+          seriesOf.delete(id);
+        }
+      }
+      await checkState();
+      return answer;
+    }
+
+    // Refused requests change nothing.
+    await call('POST', '/bookings/prune', { before: iso(Date.now() - 6 * 24 * HOUR) }, 400);
+    await call('POST', '/bookings/prune', { before: BEFORE, scope: 'confirmed' }, 400);
+    await call('POST', '/bookings/prune', { before: BEFORE, dryRun: 'yes' }, 400);
+    await call('POST', '/bookings/prune', { scope: 'all' }, 400);
+    await checkState();
+    const archiveSlots = [
+      ['Archive', at('2020-01-01T00:00:00Z'), at('2020-01-02T00:00:00Z')],
+      ['Archive', at('2020-03-01T00:00:00Z'), at('2020-04-01T00:00:00Z')],
+      ['ArchiveK', at('2020-05-01T00:00:00Z'), at('2020-06-01T00:00:00Z')],
+    ];
+    await checkAvailability(archiveSlots);
+
+    // A preview changes nothing, with either scope.
+    const preview = await prune({ before: BEFORE, dryRun: true });
+    assert.equal(preview.pruned, 4, 'the four cancelled slots; the keyed ones and the future one stay');
+    await prune({ before: BEFORE, scope: 'all', dryRun: true });
+
+    // Part of a series goes: the first occurrence is cancelled, then pruned on its own.
+    await cancel(oldSeries.bookings[0].id);
+    const firstPrune = await prune({ before: BEFORE });
+    assert.ok(firstPrune.bookings.some((item) => item.id === oldSeries.bookings[0].id));
+    await restart();
+    await checkAvailability(archiveSlots);
+    const rest = await cancelSeries(oldSeries.seriesId);
+    assert.equal(rest.total, 3, 'the series has lost one occurrence');
+    await prune({ before: '2020-03-20T00:00:00Z' }); // cancelled occurrences 2 and 3 end before that; 4 stays
+    assert.equal(members(oldSeries.seriesId).length, 1);
+    await call('GET', `/bookings/${oldSeries.bookings[0].id}`, undefined, 404);
+    await call('GET', `/bookings/${oldSeries.bookings[0].id}.ics`, undefined, 404);
+    await restart();
+
+    // The scope "all" also takes the ended confirmed bookings and the rest of the series. What a live
+    // key points at, and the cancelled booking in the future, stay; a second call has nothing to do.
+    const everything = await prune({ before: BEFORE, scope: 'all' });
+    assert.ok(everything.pruned >= 8);
+    const nothing = await prune({ before: BEFORE, scope: 'all' });
+    assert.equal(nothing.pruned, 0);
+    assert.equal(nothing.protected, 1 + keyedSeries.bookings.length);
+    assert.deepEqual(members(oldSeries.seriesId), []);
+    await call('DELETE', `/bookings/series/${oldSeries.seriesId}`, undefined, 404);
+    await call('GET', `/bookings?seriesId=${oldSeries.seriesId}&includeCancelled=true`, undefined, 200);
+    assert.ok(model.has(future.id) && model.has(keyed.booking.id));
+    await checkAvailability(archiveSlots);
+    await restart();
   } finally {
     await stop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });

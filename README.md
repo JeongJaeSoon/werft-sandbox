@@ -6,6 +6,8 @@ By default bookings are kept in memory and are lost on restart; set `DATA_FILE` 
 
 Please book a room at least 24 hours ahead.
 
+Cancelling a booking is free.
+
 ## Requirements
 
 Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to install. The examples below use `curl`.

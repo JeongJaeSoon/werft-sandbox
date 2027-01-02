@@ -4,6 +4,8 @@ A small HTTP API for booking rooms for study meetups, also used as a sandbox rep
 
 By default bookings are kept in memory and are lost on restart; set `DATA_FILE` to keep them in a JSON file (see below). The server listens on 127.0.0.1 only and has no authentication.
 
+Please book a room at least 48 hours ahead. Cancelling is free.
+
 Questions about a booking? Open an issue in this repository.
 
 ## Requirements

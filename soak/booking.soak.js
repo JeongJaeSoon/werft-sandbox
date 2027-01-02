@@ -120,6 +120,23 @@ async function round(stats) {
       assert.equal(lastEtag, expectedEtag(id), `ETag of ${id}`);
       assert.equal(lastEtag, etagOfJson(json), `ETag of the answer for ${id}`);
     }
+    // If-None-Match on GET /bookings/:id, for one of the chosen bookings only (keeps the run short): the current
+    // ETag, or its weak form, gives 304 with an empty body and the same ETag; a stale tag gives 200 and the booking.
+    if (chosen.length > 0) {
+      const id = chosen[0];
+      const current = expectedEtag(id);
+      for (const value of [current, `W/${current}`]) {
+        const response = await fetch(`${base}/bookings/${id}`, { headers: { 'If-None-Match': value } });
+        assert.equal(response.status, 304, `If-None-Match ${value} on ${id}`);
+        assert.equal(await response.text(), '', '304 has no body');
+        assert.equal(response.headers.get('etag'), current, '304 carries the ETag');
+        assert.equal(response.headers.get('content-type'), null, '304 has no Content-Type');
+        stats.requests += 1;
+      }
+      const stale = await call('GET', `/bookings/${id}`, undefined, 200, { 'If-None-Match': '"stale"' });
+      assert.equal(lastEtag, current, 'a stale If-None-Match gives the current ETag');
+      assert.equal(lastEtag, etagOfJson(stale), 'and the booking');
+    }
   }
 
   // The ETag that the server gives every booking now, by id (for the restart check).

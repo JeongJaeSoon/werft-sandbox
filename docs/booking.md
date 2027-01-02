@@ -344,7 +344,7 @@ curl -OJ "http://127.0.0.1:3000/bookings/$ID.ics"
 
 ## Reading one booking
 
-`GET /bookings/:id` answers `200` with the booking object itself (not wrapped in `{ booking, mail }`). A cancelled booking is returned too, with `status` set to `cancelled`; unlike the list, it is not hidden. An unknown id gives `404` with `{"error":"booking not found"}`. The answer has an `ETag` header, see [Conditional updates](#conditional-updates-etag-and-if-match).
+`GET /bookings/:id` answers `200` with the booking object itself (not wrapped in `{ booking, mail }`). A cancelled booking is returned too, with `status` set to `cancelled`; unlike the list, it is not hidden. An unknown id gives `404` with `{"error":"booking not found"}`. The answer has an `ETag` header, see [Conditional updates](#conditional-updates-etag-and-if-match). With a matching `If-None-Match` header the answer is `304 Not Modified` with an empty body, see [Conditional reads](#conditional-reads-if-none-match).
 
 ```sh
 curl -i http://127.0.0.1:3000/bookings/$ID
@@ -408,7 +408,7 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
 
 ## Conditional updates (`ETag` and `If-Match`)
 
-Several clients may read the same booking and then change or cancel it. So that a later request does not silently overwrite an earlier change, a booking has an `ETag`, and `PATCH /bookings/:id` and `DELETE /bookings/:id` accept an optional `If-Match` header.
+Several clients may read the same booking and then change or cancel it. So that a later request does not silently overwrite an earlier change, a booking has an `ETag`, and `PATCH /bookings/:id` and `DELETE /bookings/:id` accept an optional `If-Match` header. `GET /bookings/:id` accepts an optional `If-None-Match` header, see [Conditional reads](#conditional-reads-if-none-match) below.
 
 ```sh
 curl -i http://127.0.0.1:3000/bookings/$ID
@@ -418,16 +418,33 @@ curl -X PATCH http://127.0.0.1:3000/bookings/$ID -H 'Content-Type: application/j
 ```
 
 - **The `ETag`** is a strong validator of the booking as the API shows it. It is the first 16 bytes of the SHA-256 of the booking's JSON (`id`, `room`, `title`, `start`, `end`, `status`, `createdAt` and, when there is one, `seriesId`, always in that order), in base64url and double quotes. Nothing is stored for it: the same booking always has the same `ETag`, also after a restart, and the `DATA_FILE` format is unchanged (`version` `1`). Any change of one of those fields gives another `ETag`, a change of the room name's case only included. An update that changes nothing (every value is the same after trimming) keeps it. A booking that is changed back to the same content has the same `ETag` again.
-- **Where it is sent**: `GET /bookings/:id`, the `201` of `POST /bookings`, and the `200` of `PATCH /bookings/:id` and `DELETE /bookings/:id` (the `ETag` of the booking after the change, sent only when the change was saved). The answers keep their other headers (`Cache-Control: no-store` and so on). Error answers have no `ETag`. The `201` of `POST /bookings/recurring`, the lists, `/bookings.csv`, `/bookings.ics`, `GET /bookings/:id.ics`, `/rooms`, `/availability` and the series and prune endpoints do not send one; read an occurrence with `GET /bookings/:id` to get its `ETag`.
+- **Where it is sent**: `GET /bookings/:id` (also with `304`, see below), the `201` of `POST /bookings`, and the `200` of `PATCH /bookings/:id` and `DELETE /bookings/:id` (the `ETag` of the booking after the change, sent only when the change was saved). The answers keep their other headers (`Cache-Control: no-store` and so on). Error answers have no `ETag`. The `201` of `POST /bookings/recurring`, the lists, `/bookings.csv`, `/bookings.ics`, `GET /bookings/:id.ics`, `/rooms`, `/availability` and the series and prune endpoints do not send one; read an occurrence with `GET /bookings/:id` to get its `ETag`.
 - **Retries of `POST`**: a retry with the same `Idempotency-Key` returns the stored first answer, and its `ETag` is the one of that stored answer, not of the booking now. So after the booking was changed, the `ETag` of a retry no longer matches and an `If-Match` with it gives `412`: the client has to read the booking again. The `ETag` of the first `201` and of a retry are equal.
 - **`If-Match`** is evaluated on `PATCH /bookings/:id` and `DELETE /bookings/:id` only. Without the header both work exactly as before. With it, the request is carried out only when the condition holds, and otherwise nothing is changed:
   - a list of `ETag`s (`"a"` or `"a", "b"`): the condition holds when one of them is the booking's current `ETag`. The comparison is strong, so a weak tag (`W/"a"`) never matches and gives `412`, like a tag of another booking or a made-up one.
   - `*`: holds for any booking that exists.
   - The header may be sent on several lines; they are one list. Each line is checked on its own, so an empty line (`If-Match:` and `If-Match: "a"`), an empty list item (`"a",` or `, "a"`), anything that is not `*` or an entity-tag (`a`, `"a`, `"a" "b"`), and `*` together with another item (in one line or on two lines) are `400` with `{"error":"If-Match must be * or a list of entity-tags"}`.
-  - Other conditional headers (`If-None-Match`, `If-Modified-Since`, ...) are not evaluated, and `GET` does not answer `304`. `If-Match` is ignored by every other endpoint, including `POST /bookings/recurring`, `PATCH` and `DELETE /bookings/series/:seriesId`, `POST /bookings/prune`, the lists and the exports. Series changes still renew the `ETag` of the occurrences they change, so an old `ETag` of an occurrence is refused by `PATCH /bookings/:id` afterwards.
+  - `If-Match` is ignored on `GET`, and `If-None-Match` is evaluated only on `GET /bookings/:id`; `If-Modified-Since` and the other conditional headers are not evaluated. `If-Match` and `If-None-Match` are ignored by every other endpoint, including `POST /bookings/recurring`, `PATCH` and `DELETE /bookings/series/:seriesId`, `POST /bookings/prune`, the lists and the exports. Series changes still renew the `ETag` of the occurrences they change, so an old `ETag` of an occurrence is refused by `PATCH /bookings/:id` afterwards.
 - **Order of the checks**: a malformed `If-Match` is `400` before the body is read; then an unreadable body is `400` and a body over 10 000 bytes is `413`; then the booking is looked up (`404`), the condition is checked (`412`), a cancelled booking is refused (`409`), the body is validated (`400`) and the room is checked for conflicts (`409`). The condition is checked in the same synchronous step as the change, so two requests with the same `ETag` cannot both succeed: the first one changes the booking and the other one gets `412`. The `412` answer is `{"error":"the booking was changed since it was read; read it again and retry"}`.
 - **Retrying a `DELETE`**: cancelling a booking changes its `ETag`. If a `DELETE` with `If-Match` worked but its answer was lost, the same request sent again gets `412`, because the `ETag` it carries is no longer the current one. Read the booking (`status` is `cancelled`) or send the `ETag` of the answer, or none. A `DELETE` of a cancelled booking without `If-Match`, or with its current `ETag` or `*`, is still `200`.
 - **Failed saves**: a request that fails its condition is never saved. If saving fails after the condition held, the answer is `500` without an `ETag` and the booking is as it was.
+
+## Conditional reads (`If-None-Match`)
+
+`GET /bookings/:id` accepts an optional `If-None-Match` header, so a client that already has the booking can ask whether it changed. Send the `ETag` of the earlier answer:
+
+```sh
+curl -i http://127.0.0.1:3000/bookings/$ID -H 'If-None-Match: "3gU2o0zH7mQe5p0X8aTtVw"'
+# HTTP/1.1 304 Not Modified
+# ETag: "3gU2o0zH7mQe5p0X8aTtVw"
+```
+
+- **Matching** follows RFC 9110 weak comparison: the `W/` prefix is ignored on the tag, so `W/"..."` matches the booking's current strong `ETag` too. A list of tags (`"a", "b"`) matches when one of them does, and `*` matches any booking that exists (a cancelled one too).
+- **A match** answers `304 Not Modified` with an empty body: no `Content-Type` header, but the `ETag` (the current one), `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **No match** (a different or made-up tag, or no header) answers `200` with the booking and its current `ETag`, as before.
+- **The header may be sent on several lines**; they are one list, checked with the same strict rules as `If-Match`. An empty line, an empty list item, anything that is not `*` or an entity-tag, and `*` together with another item are `400` with `{"error":"If-None-Match must be * or a list of entity-tags"}`. The syntax is checked before the lookup, so this is `400` even for an unknown id.
+- **Order of the checks**: the header syntax (`400`), then the lookup (`404` for an unknown id, with `{"error":"booking not found"}`), then the comparison (`304` or `200`).
+- **Only `GET /bookings/:id`** evaluates `If-None-Match`. The lists, `/bookings.csv`, `/bookings.ics`, `GET /bookings/:id.ics`, `/rooms`, `/availability` and the other endpoints ignore it and answer as before. `HEAD` and `If-Modified-Since` are not supported.
 
 ## Updating a series
 
@@ -543,7 +560,7 @@ A failed request answers with a status code and a JSON object with an `error` te
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `If-Match must be * or a list of entity-tags`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `before is required`, `before must be at least 7 days in the past`, `scope must be one of: cancelled, all`, `dryRun must be true or false`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `If-Match must be * or a list of entity-tags`, `If-None-Match must be * or a list of entity-tags`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `before is required`, `before must be at least 7 days in the past`, `scope must be one of: cancelled, all`, `dryRun must be true or false`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, the booking is cancelled, or the Idempotency-Key was already used with a different request | `the room is already booked at that time`, `a cancelled booking cannot be modified`, `Idempotency-Key was already used with a different request.` |
 | `412` | `If-Match` does not match the current `ETag` of the booking (`PATCH` and `DELETE /bookings/:id` only, see [Conditional updates](#conditional-updates-etag-and-if-match)) | `the booking was changed since it was read; read it again and retry` |

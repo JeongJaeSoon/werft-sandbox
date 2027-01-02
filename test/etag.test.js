@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { etagOf, ifMatchAllows, parseIfMatch } from '../src/etag.js';
+import { etagOf, ifMatchAllows, ifNoneMatchMatches, parseIfMatch } from '../src/etag.js';
 import { createApp } from '../src/server.js';
 import { createFileStorage } from '../src/storage.js';
 import { createStore } from '../src/store.js';
@@ -548,18 +548,202 @@ test('repeated If-Match lines: an empty line, an empty item or * together with a
   });
 });
 
-test('If-Match is ignored on GET, and If-None-Match is not evaluated on any endpoint', async () => {
+test('If-Match is ignored on GET, and If-None-Match is not evaluated on PATCH and DELETE', async () => {
   await withApp(createStore(), async ({ base }) => {
     const created = await json(base, 'POST', '/bookings', slot());
     const { booking } = await created.json();
     const etag = etagOfResponse(created);
     const odd = await json(base, 'GET', `/bookings/${booking.id}`, undefined, { 'If-Match': 'garbage' });
     assert.equal(odd.status, 200);
-    const same = await json(base, 'GET', `/bookings/${booking.id}`, undefined, { 'If-None-Match': etag });
-    assert.equal(same.status, 200, 'no 304');
-    assert.equal((await same.json()).id, booking.id);
     const patch = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' }, { 'If-None-Match': etag });
-    assert.equal(patch.status, 200);
+    assert.equal(patch.status, 200, 'no 304 on PATCH');
+    const del = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-None-Match': '*' });
+    assert.equal(del.status, 200, 'no 304 on DELETE');
+  });
+});
+
+// ---- If-None-Match on GET /bookings/:id ---------------------------------------
+
+test('ifNoneMatchMatches: * matches, the comparison is weak (W/ ignored on the tag), a made-up tag does not', () => {
+  const etag = etagOf(sample);
+  assert.equal(ifNoneMatchMatches({ any: true }, etag), true);
+  assert.equal(ifNoneMatchMatches({ tags: [etag] }, etag), true);
+  assert.equal(ifNoneMatchMatches({ tags: [`W/${etag}`] }, etag), true, 'a weak tag matches the strong ETag');
+  assert.equal(ifNoneMatchMatches({ tags: ['"other"', `W/${etag}`] }, etag), true);
+  assert.equal(ifNoneMatchMatches({ tags: ['"other"'] }, etag), false);
+  assert.equal(ifNoneMatchMatches({ tags: ['W/"other"'] }, etag), false);
+  assert.equal(ifNoneMatchMatches({ tags: ['""'] }, etag), false);
+});
+
+test('parseIfMatch reads If-None-Match lines with the same strict grammar', () => {
+  assert.deepEqual(parseIfMatch(['*']), { any: true });
+  assert.deepEqual(parseIfMatch(['"a"', 'W/"b", "c"']), { tags: ['"a"', 'W/"b"', '"c"'] });
+  assert.equal(parseIfMatch(['', '"a"']), null);
+  assert.equal(parseIfMatch(['*', '"a"']), null);
+});
+
+test('GET /bookings/:id with a matching If-None-Match is 304: empty body, ETag and the two headers, no Content-Type', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    const response = await json(base, 'GET', target, undefined, { 'If-None-Match': etag });
+    assert.equal(response.status, 304);
+    assert.equal(await response.text(), '');
+    assert.equal(response.headers.get('etag'), etag);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('content-type'), null);
+    // the same over the raw socket: nothing after the head
+    const rawAnswer = await raw(port, 'GET', target, [`If-None-Match: ${etag}`]);
+    assert.equal(rawAnswer.status, 304);
+    assert.equal(rawAnswer.body, '');
+    assert.equal(rawAnswer.headers.has('content-type'), false);
+    assert.equal(rawAnswer.headers.get('etag'), etag);
+  });
+});
+
+test('GET /bookings/:id: a weak W/ tag of the current ETag is 304 too, and a match inside a list is 304', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    const weak = await raw(port, 'GET', target, [`If-None-Match: W/${etag}`]);
+    assert.equal(weak.status, 304);
+    assert.equal(weak.body, '');
+    const list = await raw(port, 'GET', target, [`If-None-Match: "x", "y", ${etag}`]);
+    assert.equal(list.status, 304);
+    const listWeak = await json(base, 'GET', target, undefined, { 'If-None-Match': `"x", W/"y"` });
+    assert.equal(listWeak.status, 200, 'no match gives 200');
+  });
+});
+
+test('GET /bookings/:id with * is 304 for an existing booking, also a cancelled one; an unknown id with * is 404', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    const star = await json(base, 'GET', target, undefined, { 'If-None-Match': '*' });
+    assert.equal(star.status, 304);
+    assert.equal(await star.text(), '');
+    assert.equal(star.headers.get('etag'), etagOfResponse(created));
+    await json(base, 'DELETE', target);
+    const cancelled = await json(base, 'GET', target, undefined, { 'If-None-Match': '*' });
+    assert.equal(cancelled.status, 304, 'a cancelled booking exists too');
+    const missing = await json(base, 'GET', '/bookings/nope', undefined, { 'If-None-Match': '*' });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: 'booking not found' });
+  });
+});
+
+test('GET /bookings/:id that does not match is 200 with the JSON body and the current ETag', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    const stale = await json(base, 'GET', target, undefined, { 'If-None-Match': '"stale"' });
+    assert.equal(stale.status, 200);
+    assert.equal(stale.headers.get('etag'), etag);
+    assert.equal(stale.headers.get('content-type'), 'application/json');
+    assert.equal((await stale.json()).id, booking.id);
+    const noHeader = await json(base, 'GET', target);
+    assert.equal(noHeader.status, 200);
+  });
+});
+
+test('after PATCH and DELETE the old ETag is 200 with the new ETag, and the new one is 304', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    const oldEtag = etagOfResponse(created);
+    const patch = await json(base, 'PATCH', target, { title: 'Moved' });
+    const newEtag = etagOfResponse(patch);
+    assert.notEqual(newEtag, oldEtag);
+    const afterPatch = await json(base, 'GET', target, undefined, { 'If-None-Match': oldEtag });
+    assert.equal(afterPatch.status, 200);
+    assert.equal(afterPatch.headers.get('etag'), newEtag);
+    assert.equal((await afterPatch.json()).title, 'Moved');
+    assert.equal((await json(base, 'GET', target, undefined, { 'If-None-Match': newEtag })).status, 304);
+    await json(base, 'DELETE', target);
+    const afterDelete = await raw(port, 'GET', target, [`If-None-Match: ${newEtag}`]);
+    assert.equal(afterDelete.status, 200, 'the status change renewed the ETag');
+    const cancelledEtag = afterDelete.headers.get('etag');
+    assert.notEqual(cancelledEtag, newEtag);
+    const cancelled = JSON.parse(afterDelete.body);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal((await raw(port, 'GET', target, [`If-None-Match: ${cancelledEtag}`])).status, 304);
+  });
+});
+
+test('repeated If-None-Match lines are one list: the match may be on any line (real HTTP server)', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    for (const lines of [
+      [`If-None-Match: "x"`, `If-None-Match: ${etag}`],
+      [`If-None-Match: ${etag}`, 'If-None-Match: "y"'],
+      ['If-None-Match: "x", "y"', `If-None-Match: W/${etag}`],
+    ]) {
+      const answer = await raw(port, 'GET', target, lines);
+      assert.equal(answer.status, 304, lines.join(' | '));
+      assert.equal(answer.body, '');
+    }
+    const none = await raw(port, 'GET', target, ['If-None-Match: "x"', 'If-None-Match: "y"']);
+    assert.equal(none.status, 200);
+  });
+});
+
+test('repeated If-None-Match lines: an empty line, an empty item or * together with a tag is 400, also for an unknown id', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    const bad = [
+      ['If-None-Match: ', `If-None-Match: ${etag}`],
+      [`If-None-Match: ${etag}`, 'If-None-Match: '],
+      [`If-None-Match: ${etag}, `],
+      [`If-None-Match: , ${etag}`],
+      [`If-None-Match: ${etag},`, 'If-None-Match: "b"'],
+      ['If-None-Match: *', `If-None-Match: ${etag}`],
+      [`If-None-Match: ${etag}`, 'If-None-Match: *'],
+      [`If-None-Match: *, ${etag}`],
+      ['If-None-Match: a'],
+    ];
+    for (const lines of bad) {
+      const answer = await raw(port, 'GET', target, lines);
+      assert.equal(answer.status, 400, lines.join(' | '));
+      assert.match(answer.body, /If-None-Match must be/);
+      // the syntax is checked before the lookup: an unknown id with a bad header is still 400
+      const unknown = await raw(port, 'GET', '/bookings/nope', lines);
+      assert.equal(unknown.status, 400, `unknown id: ${lines.join(' | ')}`);
+    }
+    // a single * line and a single valid list line still work
+    assert.equal((await raw(port, 'GET', target, ['If-None-Match: *'])).status, 304);
+  });
+});
+
+test('If-None-Match is not evaluated on the lists, the exports or the other GET endpoints', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const lines = [`If-None-Match: *`, `If-None-Match: ${etag}`];
+    const list = await raw(port, 'GET', '/bookings', lines);
+    assert.equal(list.status, 200);
+    assert.equal(JSON.parse(list.body)[0].id, booking.id);
+    assert.equal((await raw(port, 'GET', '/bookings.csv', lines)).status, 200);
+    assert.equal((await raw(port, 'GET', '/bookings.ics', lines)).status, 200);
+    assert.equal((await raw(port, 'GET', `/bookings/${booking.id}.ics`, lines)).status, 200, 'the calendar file of one booking');
+    assert.equal((await raw(port, 'GET', '/rooms', lines)).status, 200);
+    // a malformed If-None-Match on a list is ignored too (the list has no ETag condition)
+    assert.equal((await raw(port, 'GET', '/bookings', ['If-None-Match: a'])).status, 200);
   });
 });
 

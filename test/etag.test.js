@@ -1,0 +1,767 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { connect } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { etagOf, ifMatchAllows, parseIfMatch } from '../src/etag.js';
+import { createApp } from '../src/server.js';
+import { createFileStorage } from '../src/storage.js';
+import { createStore } from '../src/store.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'etag-'));
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+let counter = 0;
+const freshFile = () => {
+  counter += 1;
+  const dir = path.join(root, `case-${counter}`);
+  fs.mkdirSync(dir);
+  return path.join(dir, 'bookings.json');
+};
+
+const slot = (extra = {}) => ({
+  room: 'A',
+  title: 'Reading group',
+  start: '2027-03-10T10:00:00+09:00',
+  end: '2027-03-10T11:00:00+09:00',
+  ...extra,
+});
+const series = (extra = {}) => ({
+  ...slot(),
+  frequency: 'weekly',
+  count: 3,
+  ...extra,
+});
+
+async function startApp(store) {
+  const app = createApp({ store });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  const base = `http://127.0.0.1:${app.address().port}`;
+  return { base, port: app.address().port, close: () => { app.closeAllConnections(); app.close(); } };
+}
+
+// Starts an app, runs `body(server)` and always stops it.
+async function withApp(store, body) {
+  const server = await startApp(store);
+  try {
+    await body(server);
+  } finally {
+    server.close();
+  }
+}
+
+const json = (base, method, url, body, headers = {}) => fetch(`${base}${url}`, {
+  method,
+  headers,
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+const etagOfResponse = (response) => response.headers.get('etag');
+
+// Sends a request with raw header lines, so that repeated, empty and odd header lines reach the server as
+// they are. Resolves `{ status, headers, body }`.
+function raw(port, method, target, headerLines, body) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(
+        `${method} ${target} HTTP/1.1\r\n` +
+        'Host: 127.0.0.1\r\n' +
+        'Connection: close\r\n' +
+        (body === undefined ? '' : `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n`) +
+        headerLines.map((line) => `${line}\r\n`).join('') +
+        '\r\n' +
+        (body ?? ''),
+      );
+    });
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => { data += chunk; });
+    socket.on('end', () => {
+      const [head, ...rest] = data.split('\r\n\r\n');
+      const lines = head.split('\r\n');
+      const headers = new Map(lines.slice(1).map((line) => [line.slice(0, line.indexOf(':')).toLowerCase(), line.slice(line.indexOf(':') + 1).trim()]));
+      let text = rest.join('\r\n\r\n');
+      if (headers.get('transfer-encoding') === 'chunked') {
+        let decoded = '';
+        for (;;) {
+          const size = parseInt(text, 16);
+          if (!size) break;
+          const start = text.indexOf('\r\n') + 2;
+          decoded += text.slice(start, start + size);
+          text = text.slice(start + size + 2);
+        }
+        text = decoded;
+      }
+      resolve({ status: Number(lines[0].split(' ')[1]), headers, body: text });
+    });
+    socket.on('error', reject);
+  });
+}
+
+const sample = {
+  id: 'b1',
+  room: 'A',
+  title: 'T',
+  start: '2027-03-10T01:00:00.000Z',
+  end: '2027-03-10T02:00:00.000Z',
+  status: 'confirmed',
+  createdAt: '2027-03-01T00:00:00.000Z',
+};
+
+// ---- etagOf -----------------------------------------------------------------
+
+test('etagOf is a strong ETag: 16 bytes of SHA-256 in base64url, in double quotes', () => {
+  const etag = etagOf(sample);
+  assert.match(etag, /^"[A-Za-z0-9_-]{22}"$/);
+  assert.equal(etag, etagOf({ ...sample }), 'the same booking gives the same ETag');
+});
+
+test('etagOf does not depend on the key order of its input or on fields it does not know', () => {
+  const shuffled = {
+    createdAt: sample.createdAt, status: sample.status, end: sample.end, start: sample.start,
+    title: sample.title, room: sample.room, id: sample.id,
+  };
+  assert.equal(etagOf(shuffled), etagOf(sample));
+  assert.equal(etagOf({ ...sample, extra: 1 }), etagOf(sample));
+  assert.equal(etagOf({ ...sample, seriesId: undefined }), etagOf(sample));
+});
+
+test('etagOf changes with every field, a case-only room change and the presence of seriesId', () => {
+  const base = etagOf(sample);
+  const variants = [
+    { id: 'b2' }, { room: 'a' }, { room: 'B' }, { title: 'U' }, { start: '2027-03-10T01:00:01.000Z' },
+    { end: '2027-03-10T02:00:01.000Z' }, { status: 'cancelled' }, { createdAt: '2027-03-01T00:00:01.000Z' },
+    { seriesId: 's1' },
+  ];
+  const seen = new Set([base]);
+  for (const change of variants) seen.add(etagOf({ ...sample, ...change }));
+  assert.equal(seen.size, variants.length + 1, 'every change gives another ETag');
+  assert.notEqual(etagOf({ ...sample, seriesId: 's1' }), etagOf({ ...sample, seriesId: 's2' }));
+});
+
+test('etagOf hashes the fixed-order JSON, so a non-ASCII text counts by its UTF-8 bytes', () => {
+  assert.notEqual(etagOf({ ...sample, title: '독서 모임' }), etagOf({ ...sample, title: '독서 모임 ' }));
+  assert.notEqual(etagOf({ ...sample, title: '😀' }), etagOf({ ...sample, title: '😁' }));
+});
+
+// ---- parseIfMatch -----------------------------------------------------------
+
+test('parseIfMatch: no header line is no condition', () => {
+  assert.equal(parseIfMatch([]), undefined);
+});
+
+test('parseIfMatch accepts * and lists of entity-tags, also over repeated lines', () => {
+  assert.deepEqual(parseIfMatch(['*']), { any: true });
+  assert.deepEqual(parseIfMatch(['  *\t']), { any: true });
+  assert.deepEqual(parseIfMatch(['"a"']), { tags: ['"a"'] });
+  assert.deepEqual(parseIfMatch(['"a", "b"']), { tags: ['"a"', '"b"'] });
+  assert.deepEqual(parseIfMatch(['"a","b" ,\t"c"']), { tags: ['"a"', '"b"', '"c"'] });
+  assert.deepEqual(parseIfMatch(['"a"', '"b", "c"']), { tags: ['"a"', '"b"', '"c"'] });
+  assert.deepEqual(parseIfMatch(['W/"a", "b"']), { tags: ['W/"a"', '"b"'] });
+  assert.deepEqual(parseIfMatch(['""']), { tags: ['""'] }, 'an empty tag is still a tag');
+});
+
+test('parseIfMatch refuses anything that is not a list of entity-tags or *', () => {
+  const invalid = [
+    [''], ['   '], ['a'], ['"a'], ['a"'], ['"a" "b"'], ['"a"b'], ['"a",'], [', "a"'], ['"a",,"b"'], ['"a", '],
+    ['W/a'], ['w/"a"'], ['W/ "a"'], ['* *'], ['**'], ['"a" *'], ['"a"\u0001'], ['"a b"'], ['"a"x"'],
+    // Every repeated line is checked on its own: an empty line is not ignored.
+    ['', '"a"'], ['"a"', ''], ['"a"', ' '], ['"a",', '"b"'], ['"a"', ', "b"'],
+    // `*` only stands alone, in one line and across lines.
+    ['*, "a"'], ['"a", *'], ['*', '"a"'], ['"a"', '*'], ['*', '*'], ['*, *'],
+  ];
+  for (const values of invalid) assert.equal(parseIfMatch(values), null, JSON.stringify(values));
+});
+
+test('ifMatchAllows: * matches, tags compare strongly, a weak tag never matches', () => {
+  const etag = etagOf(sample);
+  assert.equal(ifMatchAllows({ any: true }, etag), true);
+  assert.equal(ifMatchAllows({ tags: [etag] }, etag), true);
+  assert.equal(ifMatchAllows({ tags: ['"other"', etag] }, etag), true);
+  assert.equal(ifMatchAllows({ tags: ['"other"'] }, etag), false);
+  assert.equal(ifMatchAllows({ tags: [`W/${etag}`] }, etag), false);
+  assert.equal(ifMatchAllows({ tags: [etag.toUpperCase()] }, etag), etag === etag.toUpperCase());
+});
+
+// ---- store ------------------------------------------------------------------
+
+test('store: a false ifMatch is a 412 and changes nothing, for update and for cancel', () => {
+  const store = createStore();
+  const created = store.create(slot());
+  const no = () => false;
+  assert.throws(() => store.update(created.id, { title: 'New' }, { ifMatch: no }), { status: 412 });
+  assert.throws(() => store.cancel(created.id, { ifMatch: no }), { status: 412 });
+  assert.equal(store.get(created.id).title, 'Reading group');
+  assert.equal(store.get(created.id).status, 'confirmed');
+  assert.equal(store.update(created.id, { title: 'New' }, { ifMatch: () => true }).booking.title, 'New');
+  assert.equal(store.cancel(created.id, { ifMatch: () => true }).status, 'cancelled');
+});
+
+test('store: the order is 404, then 412, then 409 (cancelled), then the body checks, then conflicts', () => {
+  const store = createStore();
+  const a = store.create(slot());
+  const b = store.create(slot({ room: 'B' }));
+  const no = () => false;
+  assert.throws(() => store.update('missing', { title: 'x' }, { ifMatch: no }), { status: 404 });
+  assert.throws(() => store.cancel('missing', { ifMatch: no }), { status: 404 });
+  // 412 before the body is looked at
+  assert.throws(() => store.update(a.id, { bogus: 1 }, { ifMatch: no }), { status: 412 });
+  assert.throws(() => store.update(a.id, 'not an object', { ifMatch: no }), { status: 412 });
+  // a cancelled booking with a condition that does not hold is 412, with one that holds it is 409
+  store.cancel(b.id);
+  assert.throws(() => store.update(b.id, { title: 'x' }, { ifMatch: no }), { status: 412 });
+  assert.throws(() => store.update(b.id, { title: 'x' }, { ifMatch: () => true }), { status: 409 });
+  // a condition that holds: the body is checked, then the conflicts
+  assert.throws(() => store.update(a.id, { bogus: 1 }, { ifMatch: () => true }), { status: 400 });
+  store.create(slot({ room: 'C' }));
+  assert.throws(() => store.update(a.id, { room: 'C' }, { ifMatch: () => true }), { status: 409 });
+});
+
+test('store: the condition is evaluated on the stored booking, inside update and cancel', () => {
+  const store = createStore();
+  const created = store.create(slot());
+  const seen = [];
+  store.update(created.id, { title: 'New' }, { ifMatch: (booking) => { seen.push(booking.title); return true; } });
+  store.cancel(created.id, { ifMatch: (booking) => { seen.push(booking.title); return true; } });
+  assert.deepEqual(seen, ['Reading group', 'New']);
+});
+
+// ---- ETag headers -----------------------------------------------------------
+
+test('GET /bookings/:id, POST, PATCH and DELETE carry the ETag of the booking they answer with', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    assert.equal(created.status, 201);
+    assert.equal(etagOfResponse(created), etagOf(booking));
+
+    const got = await json(base, 'GET', `/bookings/${booking.id}`);
+    assert.equal(etagOfResponse(got), etagOf(await got.json()));
+    assert.equal(etagOfResponse(got), etagOfResponse(created));
+
+    const patched = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' });
+    const patchedBody = await patched.json();
+    assert.equal(etagOfResponse(patched), etagOf(patchedBody.booking));
+    assert.notEqual(etagOfResponse(patched), etagOfResponse(created));
+
+    const cancelled = await json(base, 'DELETE', `/bookings/${booking.id}`);
+    const cancelledBody = await cancelled.json();
+    assert.equal(cancelledBody.status, 'cancelled');
+    assert.equal(etagOfResponse(cancelled), etagOf(cancelledBody));
+    assert.notEqual(etagOfResponse(cancelled), etagOfResponse(patched));
+    assert.equal(etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`)), etagOfResponse(cancelled));
+  });
+});
+
+test('the existing headers stay on every answer that has an ETag', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    for (const response of [
+      created,
+      await json(base, 'GET', `/bookings/${booking.id}`),
+      await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' }),
+      await json(base, 'DELETE', `/bookings/${booking.id}`),
+    ]) {
+      assert.equal(response.headers.get('content-type'), 'application/json');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    }
+  });
+});
+
+test('a PATCH that changes nothing keeps the ETag; a case-only room change renews it', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const same = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Reading group' });
+    assert.equal(etagOfResponse(same), etagOfResponse(created));
+    const renamed = await json(base, 'PATCH', `/bookings/${booking.id}`, { room: 'a' });
+    assert.notEqual(etagOfResponse(renamed), etagOfResponse(created));
+    const back = await json(base, 'PATCH', `/bookings/${booking.id}`, { room: 'A' });
+    assert.equal(etagOfResponse(back), etagOfResponse(created), 'the same content gives the same ETag again');
+  });
+});
+
+test('errors and the other endpoints have no ETag', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const unknown = await json(base, 'GET', '/bookings/missing');
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.headers.get('etag'), null);
+    const bad = await json(base, 'PATCH', `/bookings/${booking.id}`, { bogus: 1 });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.headers.get('etag'), null);
+    const conflict = await json(base, 'POST', '/bookings', slot());
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.headers.get('etag'), null);
+    for (const url of ['/bookings', '/bookings.csv', '/bookings.ics', `/bookings/${booking.id}.ics`, '/rooms']) {
+      assert.equal((await json(base, 'GET', url)).headers.get('etag'), null, url);
+    }
+    const recurring = await json(base, 'POST', '/bookings/recurring', series({ room: 'R' }));
+    assert.equal(recurring.status, 201);
+    assert.equal(recurring.headers.get('etag'), null);
+  });
+});
+
+test('the ETag of a booking does not change with a restart, and a stale one is refused after it', async () => {
+  const file = freshFile();
+  let etag;
+  let id;
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    etag = etagOfResponse(created);
+    id = (await created.json()).booking.id;
+    await json(base, 'PATCH', `/bookings/${id}`, { title: 'Second' });
+  });
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const got = await json(base, 'GET', `/bookings/${id}`);
+    assert.notEqual(etagOfResponse(got), etag);
+    const stale = await json(base, 'PATCH', `/bookings/${id}`, { title: 'Third' }, { 'If-Match': etag });
+    assert.equal(stale.status, 412);
+    const fresh = await json(base, 'PATCH', `/bookings/${id}`, { title: 'Third' }, { 'If-Match': etagOfResponse(got) });
+    assert.equal(fresh.status, 200);
+  });
+});
+
+// ---- If-Match on PATCH and DELETE -------------------------------------------
+
+test('PATCH with a matching If-Match works and its new ETag can be used for the next PATCH', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const first = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'One' }, { 'If-Match': etagOfResponse(created) });
+    assert.equal(first.status, 200);
+    const second = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Two' }, { 'If-Match': etagOfResponse(first) });
+    assert.equal(second.status, 200);
+    const stale = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Three' }, { 'If-Match': etagOfResponse(first) });
+    assert.equal(stale.status, 412);
+    assert.deepEqual(await stale.json(), { error: 'the booking was changed since it was read; read it again and retry' });
+    assert.equal(stale.headers.get('etag'), null);
+    assert.equal((await (await json(base, 'GET', `/bookings/${booking.id}`)).json()).title, 'Two');
+  });
+});
+
+test('a stale If-Match on PATCH does not overwrite a change made in between', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Other client' })).status, 200);
+    const lost = await json(base, 'PATCH', `/bookings/${booking.id}`, { room: 'B' }, { 'If-Match': etag });
+    assert.equal(lost.status, 412);
+    const now = await (await json(base, 'GET', `/bookings/${booking.id}`)).json();
+    assert.equal(now.title, 'Other client');
+    assert.equal(now.room, 'A');
+  });
+});
+
+test('DELETE with a matching If-Match cancels; a stale one is 412 and keeps the booking confirmed', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Moved on' });
+    const stale = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag });
+    assert.equal(stale.status, 412);
+    assert.equal((await (await json(base, 'GET', `/bookings/${booking.id}`)).json()).status, 'confirmed');
+    const current = etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`));
+    const done = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': current });
+    assert.equal(done.status, 200);
+    assert.equal((await done.json()).status, 'cancelled');
+  });
+});
+
+test('retrying a DELETE with the old ETag after it worked is 412; without If-Match it is still 200', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const first = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag });
+    assert.equal(first.status, 200);
+    const retry = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag });
+    assert.equal(retry.status, 412);
+    const withNew = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etagOfResponse(first) });
+    assert.equal(withNew.status, 200, 'with the current ETag the repeat is the usual idempotent answer');
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`)).status, 200);
+  });
+});
+
+test('without If-Match PATCH and DELETE behave as before', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const { booking } = await (await json(base, 'POST', '/bookings', slot())).json();
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' })).status, 200);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, {})).status, 400);
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`)).status, 200);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'x' })).status, 409);
+  });
+});
+
+test('If-Match: * passes for an existing booking (also a cancelled one on DELETE); a list passes when one tag matches', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'A' }, { 'If-Match': '*' })).status, 200);
+    const list = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'B' }, { 'If-Match': `"x", ${etag}, "y"` });
+    assert.equal(list.status, 412, 'the list has only the old ETag, and the booking has changed since');
+    const current = etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`));
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'B' }, { 'If-Match': `"x", ${current}, "y"` })).status, 200);
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': '*' })).status, 200);
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': '*' })).status, 200);
+  });
+});
+
+test('a weak tag, another booking\'s ETag and a made-up tag are 412', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const a = await json(base, 'POST', '/bookings', slot());
+    const b = await json(base, 'POST', '/bookings', slot({ room: 'B' }));
+    const { booking } = await a.json();
+    for (const value of [`W/${etagOfResponse(a)}`, etagOfResponse(b), '"nope"', '""']) {
+      const response = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'x' }, { 'If-Match': value });
+      assert.equal(response.status, 412, value);
+      assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': value })).status, 412, value);
+    }
+    assert.equal((await (await json(base, 'GET', `/bookings/${booking.id}`)).json()).title, 'Reading group');
+  });
+});
+
+test('a malformed If-Match is 400 on PATCH and DELETE, before the body is read and before the lookup', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const { booking } = await (await json(base, 'POST', '/bookings', slot())).json();
+    for (const value of ['abc', '"a', '"a",', ', "a"', '"a" "b"', '*, "a"', 'W/a']) {
+      const patch = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'x' }, { 'If-Match': value });
+      assert.equal(patch.status, 400, value);
+      assert.deepEqual(await patch.json(), { error: 'If-Match must be * or a list of entity-tags' });
+      assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': value })).status, 400, value);
+      // an unknown booking and a broken JSON body: the header is judged first
+      assert.equal((await json(base, 'PATCH', '/bookings/missing', { title: 'x' }, { 'If-Match': value })).status, 400, value);
+    }
+    const brokenBody = await raw(port, 'PATCH', `/bookings/${booking.id}`, ['If-Match: abc'], '{not json');
+    assert.equal(brokenBody.status, 400);
+    assert.match(brokenBody.body, /If-Match/);
+    const emptyValue = await raw(port, 'DELETE', `/bookings/${booking.id}`, ['If-Match:']);
+    assert.equal(emptyValue.status, 400);
+    assert.equal((await (await json(base, 'GET', `/bookings/${booking.id}`)).json()).status, 'confirmed');
+  });
+});
+
+test('the order of the answers over HTTP: If-Match syntax, JSON, 404, 412, 409, body checks, conflict', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const a = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await a.json();
+    const etag = etagOfResponse(a);
+    const b = (await (await json(base, 'POST', '/bookings', slot({ room: 'B' }))).json()).booking;
+    const stale = { 'If-Match': '"stale"' };
+    // syntax of the header, then the body is read (JSON syntax 400), then the store
+    assert.equal((await raw(port, 'PATCH', `/bookings/${booking.id}`, ['If-Match: "stale"'], '{not json')).status, 400);
+    const big = await raw(port, 'PATCH', `/bookings/${booking.id}`, ['If-Match: "stale"'], JSON.stringify({ title: 'x'.repeat(20_000) }));
+    assert.equal(big.status, 413);
+    // 404 before 412
+    assert.equal((await json(base, 'PATCH', '/bookings/missing', { title: 'x' }, stale)).status, 404);
+    assert.equal((await json(base, 'DELETE', '/bookings/missing', undefined, stale)).status, 404);
+    // 412 before the body is validated
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { bogus: 1 }, stale)).status, 412);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, [1], stale)).status, 412);
+    // with a matching condition the usual checks follow: 400, then the conflict 409
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { bogus: 1 }, { 'If-Match': etag })).status, 400);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, [1], { 'If-Match': etag })).status, 400);
+    const conflict = await json(base, 'PATCH', `/bookings/${booking.id}`, { room: 'B' }, { 'If-Match': etag });
+    assert.equal(conflict.status, 409);
+    // cancelled: 412 for a stale tag, 409 for the current one
+    const cancelled = await json(base, 'DELETE', `/bookings/${b.id}`);
+    assert.equal((await json(base, 'PATCH', `/bookings/${b.id}`, { title: 'x' }, stale)).status, 412);
+    assert.equal((await json(base, 'PATCH', `/bookings/${b.id}`, { title: 'x' }, { 'If-Match': etagOfResponse(cancelled) })).status, 409);
+  });
+});
+
+test('repeated If-Match lines are one list: the matching tag may be on any line (real HTTP server)', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    let etag = etagOfResponse(created);
+    const cases = (tag) => [
+      [`If-Match: "x"`, `If-Match: ${tag}`],
+      [`If-Match: ${tag}`, 'If-Match: "y"'],
+      [`If-Match: "x", "y"`, `If-Match: ${tag}`, 'If-Match: W/"z"'],
+    ];
+    let round = 0;
+    for (const index of [0, 1, 2]) {
+      round += 1;
+      const lines = cases(etag)[index];
+      const ok = await raw(port, 'PATCH', target, lines, JSON.stringify({ title: `Round ${round}` }));
+      assert.equal(ok.status, 200, lines.join(' | '));
+      const newEtag = ok.headers.get('etag');
+      assert.notEqual(newEtag, etag);
+      // the old tag no longer matches, on any line
+      const stale = await raw(port, 'PATCH', target, [`If-Match: "x"`, `If-Match: ${etag}`], JSON.stringify({ title: 'Lost' }));
+      assert.equal(stale.status, 412);
+      etag = newEtag;
+    }
+    // without a matching tag on any line: 412
+    const none = await raw(port, 'PATCH', target, ['If-Match: "x"', 'If-Match: "y"'], JSON.stringify({ title: 'Lost' }));
+    assert.equal(none.status, 412);
+    // the same over DELETE
+    const del = await raw(port, 'DELETE', target, ['If-Match: "x"', `If-Match: ${etag}`]);
+    assert.equal(del.status, 200);
+    assert.equal(JSON.parse(del.body).status, 'cancelled');
+    assert.equal((await (await json(base, 'GET', target)).json()).title, 'Round 3');
+  });
+});
+
+test('repeated If-Match lines: an empty line, an empty item or * together with a tag is 400 (real HTTP server)', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    const etag = etagOfResponse(created);
+    const bad = [
+      ['If-Match: ', `If-Match: ${etag}`],
+      [`If-Match: ${etag}`, 'If-Match: '],
+      [`If-Match: ${etag}, `],
+      [`If-Match: , ${etag}`],
+      [`If-Match: ${etag},`, 'If-Match: "b"'],
+      [`If-Match: ${etag}`, 'If-Match: , "b"'],
+      ['If-Match: *', `If-Match: ${etag}`],
+      [`If-Match: ${etag}`, 'If-Match: *'],
+      ['If-Match: *', 'If-Match: *'],
+      [`If-Match: *, ${etag}`],
+      ['If-Match: *', 'If-Match:'],
+    ];
+    for (const lines of bad) {
+      const patch = await raw(port, 'PATCH', target, lines, JSON.stringify({ title: 'Lost' }));
+      assert.equal(patch.status, 400, lines.join(' | '));
+      const del = await raw(port, 'DELETE', target, lines);
+      assert.equal(del.status, 400, lines.join(' | '));
+      assert.match(patch.body, /If-Match must be/);
+    }
+    const now = await (await json(base, 'GET', target)).json();
+    assert.equal(now.title, 'Reading group');
+    assert.equal(now.status, 'confirmed');
+    // the same list in one valid line and a single `*` line still work
+    assert.equal((await raw(port, 'PATCH', target, ['If-Match: *'], JSON.stringify({ title: 'Star' }))).status, 200);
+  });
+});
+
+test('If-Match is ignored on GET, and If-None-Match is not evaluated on any endpoint', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const odd = await json(base, 'GET', `/bookings/${booking.id}`, undefined, { 'If-Match': 'garbage' });
+    assert.equal(odd.status, 200);
+    const same = await json(base, 'GET', `/bookings/${booking.id}`, undefined, { 'If-None-Match': etag });
+    assert.equal(same.status, 200, 'no 304');
+    assert.equal((await same.json()).id, booking.id);
+    const patch = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' }, { 'If-None-Match': etag });
+    assert.equal(patch.status, 200);
+  });
+});
+
+test('other endpoints ignore If-Match: recurring, series, prune, lists and exports', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const bad = { 'If-Match': '"never"' };
+    const recurring = await json(base, 'POST', '/bookings/recurring', series(), bad);
+    assert.equal(recurring.status, 201);
+    const { seriesId } = await recurring.json();
+    const garbage = { 'If-Match': 'garbage' };
+    assert.equal((await json(base, 'PATCH', `/bookings/series/${seriesId}`, { title: 'Renamed' }, bad)).status, 200);
+    assert.equal((await json(base, 'PATCH', `/bookings/series/${seriesId}`, { title: 'Renamed again' }, garbage)).status, 200);
+    assert.equal((await json(base, 'POST', '/bookings/prune', { before: '2020-01-01T00:00:00Z', dryRun: true }, garbage)).status, 200);
+    for (const url of ['/bookings', '/bookings.csv', '/bookings.ics', '/rooms']) {
+      assert.equal((await json(base, 'GET', url, undefined, garbage)).status, 200, url);
+    }
+    assert.equal((await json(base, 'DELETE', `/bookings/series/${seriesId}`, undefined, bad)).status, 200);
+  });
+});
+
+// ---- Idempotency-Key --------------------------------------------------------
+
+test('a retry of POST gets the ETag of the stored answer, also after PATCH and DELETE changed the booking', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const key = { 'Idempotency-Key': 'etag-replay-1' };
+    const first = await json(base, 'POST', '/bookings', slot(), key);
+    const firstBody = await first.json();
+    const { booking } = firstBody;
+    const firstEtag = etagOfResponse(first);
+    assert.equal(first.status, 201);
+
+    const replay = await json(base, 'POST', '/bookings', slot(), key);
+    assert.equal(etagOfResponse(replay), firstEtag);
+    assert.deepEqual(await replay.json(), firstBody);
+
+    const patched = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Changed' });
+    assert.notEqual(etagOfResponse(patched), firstEtag);
+    const afterPatch = await json(base, 'POST', '/bookings', slot(), key);
+    assert.equal(afterPatch.status, 201);
+    assert.equal(etagOfResponse(afterPatch), firstEtag, 'the ETag belongs to the stored answer, not to the booking now');
+    assert.deepEqual(await afterPatch.json(), firstBody);
+    // that ETag is stale now, so it cannot be used to overwrite the change
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Lost' }, { 'If-Match': firstEtag })).status, 412);
+
+    await json(base, 'DELETE', `/bookings/${booking.id}`);
+    const afterDelete = await json(base, 'POST', '/bookings', slot(), key);
+    assert.equal(etagOfResponse(afterDelete), firstEtag);
+    assert.equal((await afterDelete.json()).booking.status, 'confirmed');
+    assert.notEqual(etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`)), firstEtag);
+  });
+});
+
+test('the replayed ETag survives a restart and stays equal to the ETag of the first 201', async () => {
+  const file = freshFile();
+  const key = { 'Idempotency-Key': 'etag-replay-restart' };
+  let firstEtag;
+  let id;
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const first = await json(base, 'POST', '/bookings', slot(), key);
+    firstEtag = etagOfResponse(first);
+    id = (await first.json()).booking.id;
+    await json(base, 'PATCH', `/bookings/${id}`, { title: 'After' });
+  });
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const replay = await json(base, 'POST', '/bookings', slot(), key);
+    assert.equal(replay.status, 201);
+    assert.equal(etagOfResponse(replay), firstEtag);
+    assert.notEqual(etagOfResponse(await json(base, 'GET', `/bookings/${id}`)), firstEtag);
+  });
+});
+
+test('a POST with a key whose record was not kept still has the ETag of its answer', async () => {
+  await withApp(createStore({ maxIdempotencyBytes: 10 }), async ({ base }) => {
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const response = await json(base, 'POST', '/bookings', slot(), { 'Idempotency-Key': 'too-big-for-the-limit' });
+      assert.equal(response.status, 201);
+      assert.equal(etagOfResponse(response), etagOf((await response.json()).booking));
+    } finally {
+      console.warn = warn;
+    }
+  });
+});
+
+// ---- Series -----------------------------------------------------------------
+
+test('a series update and a series cancel renew the ETag of the changed occurrences only', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings/recurring', series());
+    const { seriesId, bookings } = await created.json();
+    const etags = async () => {
+      const map = {};
+      for (const item of bookings) map[item.id] = etagOfResponse(await json(base, 'GET', `/bookings/${item.id}`));
+      return map;
+    };
+    const before = await etags();
+    assert.equal(new Set(Object.values(before)).size, 3);
+    assert.equal(bookings.every((item) => item.seriesId === seriesId), true);
+    // the second and third occurrences end after `from`
+    const from = encodeURIComponent(bookings[1].start);
+    const updated = await json(base, 'PATCH', `/bookings/series/${seriesId}?from=${from}`, { title: 'Renamed' });
+    assert.equal(updated.status, 200);
+    const afterUpdate = await etags();
+    assert.equal(afterUpdate[bookings[0].id], before[bookings[0].id], 'kept occurrence');
+    assert.notEqual(afterUpdate[bookings[1].id], before[bookings[1].id]);
+    assert.notEqual(afterUpdate[bookings[2].id], before[bookings[2].id]);
+    // an update with the same values changes nothing
+    await json(base, 'PATCH', `/bookings/series/${seriesId}?from=${from}`, { title: 'Renamed' });
+    assert.deepEqual(await etags(), afterUpdate);
+    // an old ETag of a changed occurrence is refused on the single booking
+    const stale = await json(base, 'PATCH', `/bookings/${bookings[1].id}`, { title: 'Lost' }, { 'If-Match': before[bookings[1].id] });
+    assert.equal(stale.status, 412);
+    const ok = await json(base, 'PATCH', `/bookings/${bookings[1].id}`, { title: 'Single' }, { 'If-Match': afterUpdate[bookings[1].id] });
+    assert.equal(ok.status, 200);
+    // cancelling the series changes the status of the occurrences and so their ETag
+    await json(base, 'DELETE', `/bookings/series/${seriesId}`);
+    const afterCancel = await etags();
+    for (const item of bookings) assert.notEqual(afterCancel[item.id], afterUpdate[item.id]);
+    assert.equal(etagOfResponse(await json(base, 'GET', `/bookings/${bookings[0].id}`)), etagOf({ ...bookings[0], title: bookings[0].title, status: 'cancelled' }));
+  });
+});
+
+// ---- Prune ------------------------------------------------------------------
+
+test('a pruned booking is 404 for GET, PATCH and DELETE, also with If-Match', async () => {
+  let time = Date.parse('2027-03-01T00:00:00Z');
+  const store = createStore({ now: () => time });
+  await withApp(store, async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot({ start: '2027-03-10T10:00:00+09:00', end: '2027-03-10T11:00:00+09:00' }));
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    time = Date.parse('2027-03-11T00:00:00Z');
+    const cancelled = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag });
+    assert.equal(cancelled.status, 200);
+    time = Date.parse('2027-04-20T00:00:00Z');
+    const pruned = await json(base, 'POST', '/bookings/prune', { before: '2027-04-01T00:00:00Z' });
+    assert.equal((await pruned.json()).matched, 1);
+    assert.equal((await json(base, 'GET', `/bookings/${booking.id}`)).status, 404);
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'x' }, { 'If-Match': etagOfResponse(cancelled) })).status, 404);
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': '*' })).status, 404);
+  });
+});
+
+// ---- A failed save ----------------------------------------------------------
+
+function failingStore(file) {
+  const state = { armed: false };
+  const failing = {
+    ...fs,
+    renameSync(...args) {
+      if (state.armed) throw Object.assign(new Error('disk trouble'), { code: 'EIO' });
+      return fs.renameSync(...args);
+    },
+  };
+  return { state, store: createStore({ storage: createFileStorage(file, { fs: failing }) }) };
+}
+
+test('a failed save after a matching If-Match is 500 without an ETag and changes nothing', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { state, store } = failingStore(freshFile());
+  await withApp(store, async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    state.armed = true;
+    const patch = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' }, { 'If-Match': etag });
+    assert.equal(patch.status, 500);
+    assert.equal(patch.headers.get('etag'), null);
+    const del = await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag });
+    assert.equal(del.status, 500);
+    assert.equal(del.headers.get('etag'), null);
+    state.armed = false;
+    const got = await json(base, 'GET', `/bookings/${booking.id}`);
+    assert.equal(etagOfResponse(got), etag, 'the booking and its ETag are as before');
+    const retry = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'New' }, { 'If-Match': etag });
+    assert.equal(retry.status, 200);
+  });
+});
+
+test('a stale If-Match is 412 even when the disk is failing: nothing is saved', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { state, store } = failingStore(freshFile());
+  await withApp(store, async ({ base }) => {
+    const { booking } = await (await json(base, 'POST', '/bookings', slot())).json();
+    state.armed = true;
+    assert.equal((await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'x' }, { 'If-Match': '"stale"' })).status, 412);
+    assert.equal((await json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': '"stale"' })).status, 412);
+  });
+});
+
+test('two clients that read the same ETag: the first PATCH wins, the second one is 412', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const results = await Promise.all([
+      json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Client one' }, { 'If-Match': etag }),
+      json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Client two' }, { 'If-Match': etag }),
+      json(base, 'DELETE', `/bookings/${booking.id}`, undefined, { 'If-Match': etag }),
+    ]);
+    const statuses = results.map((response) => response.status).sort();
+    assert.deepEqual(statuses, [200, 412, 412], 'exactly one request got through');
+  });
+});

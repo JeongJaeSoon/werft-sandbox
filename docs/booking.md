@@ -203,7 +203,7 @@ Occurrences keep the **local wall-clock time** in the configured `TIMEZONE` (`As
 - **Same key, same request**: the retry gets the first `201` answer again, with the same `id`, the same booking and the same `mail`. No second booking is made. Unknown fields do not count as a difference. The request is compared by its trimmed `room` and `title` (case-sensitively, so `A` and `a` are different here) and by `start` and `end`.
 - **Same key, different request**: `409` with `{"error":"Idempotency-Key was already used with a different request."}`. Nothing is booked.
 - **Failed first call**: a call that answers `400`, `409` or `500` is not remembered, so the same key can be used again with a valid request.
-- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer, and neither does `PATCH /bookings/series/:seriesId`). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
+- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer, and neither does `PATCH /bookings/series/:seriesId`). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`. The `ETag` header of a retry is the one of this stored answer, see [Conditional updates](#conditional-updates-etag-and-if-match).
 - **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept, and together they may take at most 4 MiB (4 194 304 bytes). The size of a key is the UTF-8 size of its record as written to `DATA_FILE` (so Korean text and emoji count in bytes), and the answer of a recurring request (up to 52 bookings, about 16 KB) is part of it. When either limit is exceeded, the oldest keys are dropped first (first in, first out) until both hold, and the server logs it. Expired and excess keys are removed at the next saved change. A key whose record alone is larger than the byte limit (only possible with a small custom limit) does not fail the request: the booking is made and answered with `201`, but that key is not remembered, no older key is dropped for it, and a retry is treated as a new request (normally `409`, because the first booking holds the room). Stored answers are never shortened or changed, so the answer after `PATCH` or `DELETE` is still the first `201`. A booking that a live key record points at is not removed by [`POST /bookings/prune`](#pruning-old-bookings) either. The file format is unchanged (`version` `1`).
 - **Without the header**: `POST` works as before, so the same request sent twice gives `409`.
 - **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` and `POST /bookings/recurring` read the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
@@ -344,10 +344,10 @@ curl -OJ "http://127.0.0.1:3000/bookings/$ID.ics"
 
 ## Reading one booking
 
-`GET /bookings/:id` answers `200` with the booking object itself (not wrapped in `{ booking, mail }`). A cancelled booking is returned too, with `status` set to `cancelled`; unlike the list, it is not hidden. An unknown id gives `404` with `{"error":"booking not found"}`.
+`GET /bookings/:id` answers `200` with the booking object itself (not wrapped in `{ booking, mail }`). A cancelled booking is returned too, with `status` set to `cancelled`; unlike the list, it is not hidden. An unknown id gives `404` with `{"error":"booking not found"}`. The answer has an `ETag` header, see [Conditional updates](#conditional-updates-etag-and-if-match).
 
 ```sh
-curl http://127.0.0.1:3000/bookings/$ID
+curl -i http://127.0.0.1:3000/bookings/$ID
 ```
 
 ## Updating a booking
@@ -384,10 +384,11 @@ curl -X PATCH http://127.0.0.1:3000/bookings/$ID -H 'Content-Type: application/j
 - `404` if the booking does not exist. `409` if it is cancelled (`a cancelled booking cannot be modified`); a cancelled booking cannot be revived. This is checked before the body is validated.
 - `400` for a body that is not a JSON object, an empty object, an unknown field (including `id`, `status` and `createdAt`), an empty or blank `room` or `title`, a `room` or `title` with control characters or over 200 characters, or an invalid time. The first problem found is reported. An unreadable body is `400` and one over 10 000 bytes is `413`, before the booking is looked up.
 - Unknown fields are ignored by `POST /bookings`, but rejected by `PATCH`.
+- The answer has an `ETag` header, and `If-Match` makes the update conditional: see [Conditional updates](#conditional-updates-etag-and-if-match).
 
 ## Cancelling a booking
 
-`DELETE /bookings/:id` answers `200` with the booking object, whose `status` is now `cancelled`. Cancelling a booking that is already cancelled is not an error: it answers `200` with the same object. An unknown id gives `404`.
+`DELETE /bookings/:id` answers `200` with the booking object, whose `status` is now `cancelled`. Cancelling a booking that is already cancelled is not an error: it answers `200` with the same object. An unknown id gives `404`. The answer has an `ETag` header, and `If-Match` makes the cancel conditional: see [Conditional updates](#conditional-updates-etag-and-if-match).
 
 ```sh
 curl -X DELETE http://127.0.0.1:3000/bookings/$ID
@@ -404,6 +405,29 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
   "createdAt": "2027-01-01T04:32:56.562Z"
 }
 ```
+
+## Conditional updates (`ETag` and `If-Match`)
+
+Several clients may read the same booking and then change or cancel it. So that a later request does not silently overwrite an earlier change, a booking has an `ETag`, and `PATCH /bookings/:id` and `DELETE /bookings/:id` accept an optional `If-Match` header.
+
+```sh
+curl -i http://127.0.0.1:3000/bookings/$ID
+# ETag: "3gU2o0zH7mQe5p0X8aTtVw"
+curl -X PATCH http://127.0.0.1:3000/bookings/$ID -H 'Content-Type: application/json' \
+  -H 'If-Match: "3gU2o0zH7mQe5p0X8aTtVw"' -d '{"title":"Reading group (moved)"}'
+```
+
+- **The `ETag`** is a strong validator of the booking as the API shows it. It is the first 16 bytes of the SHA-256 of the booking's JSON (`id`, `room`, `title`, `start`, `end`, `status`, `createdAt` and, when there is one, `seriesId`, always in that order), in base64url and double quotes. Nothing is stored for it: the same booking always has the same `ETag`, also after a restart, and the `DATA_FILE` format is unchanged (`version` `1`). Any change of one of those fields gives another `ETag`, a change of the room name's case only included. An update that changes nothing (every value is the same after trimming) keeps it. A booking that is changed back to the same content has the same `ETag` again.
+- **Where it is sent**: `GET /bookings/:id`, the `201` of `POST /bookings`, and the `200` of `PATCH /bookings/:id` and `DELETE /bookings/:id` (the `ETag` of the booking after the change, sent only when the change was saved). The answers keep their other headers (`Cache-Control: no-store` and so on). Error answers have no `ETag`. The `201` of `POST /bookings/recurring`, the lists, `/bookings.csv`, `/bookings.ics`, `GET /bookings/:id.ics`, `/rooms`, `/availability` and the series and prune endpoints do not send one; read an occurrence with `GET /bookings/:id` to get its `ETag`.
+- **Retries of `POST`**: a retry with the same `Idempotency-Key` returns the stored first answer, and its `ETag` is the one of that stored answer, not of the booking now. So after the booking was changed, the `ETag` of a retry no longer matches and an `If-Match` with it gives `412`: the client has to read the booking again. The `ETag` of the first `201` and of a retry are equal.
+- **`If-Match`** is evaluated on `PATCH /bookings/:id` and `DELETE /bookings/:id` only. Without the header both work exactly as before. With it, the request is carried out only when the condition holds, and otherwise nothing is changed:
+  - a list of `ETag`s (`"a"` or `"a", "b"`): the condition holds when one of them is the booking's current `ETag`. The comparison is strong, so a weak tag (`W/"a"`) never matches and gives `412`, like a tag of another booking or a made-up one.
+  - `*`: holds for any booking that exists.
+  - The header may be sent on several lines; they are one list. Each line is checked on its own, so an empty line (`If-Match:` and `If-Match: "a"`), an empty list item (`"a",` or `, "a"`), anything that is not `*` or an entity-tag (`a`, `"a`, `"a" "b"`), and `*` together with another item (in one line or on two lines) are `400` with `{"error":"If-Match must be * or a list of entity-tags"}`.
+  - Other conditional headers (`If-None-Match`, `If-Modified-Since`, ...) are not evaluated, and `GET` does not answer `304`. `If-Match` is ignored by every other endpoint, including `POST /bookings/recurring`, `PATCH` and `DELETE /bookings/series/:seriesId`, `POST /bookings/prune`, the lists and the exports. Series changes still renew the `ETag` of the occurrences they change, so an old `ETag` of an occurrence is refused by `PATCH /bookings/:id` afterwards.
+- **Order of the checks**: a malformed `If-Match` is `400` before the body is read; then an unreadable body is `400` and a body over 10 000 bytes is `413`; then the booking is looked up (`404`), the condition is checked (`412`), a cancelled booking is refused (`409`), the body is validated (`400`) and the room is checked for conflicts (`409`). The condition is checked in the same synchronous step as the change, so two requests with the same `ETag` cannot both succeed: the first one changes the booking and the other one gets `412`. The `412` answer is `{"error":"the booking was changed since it was read; read it again and retry"}`.
+- **Retrying a `DELETE`**: cancelling a booking changes its `ETag`. If a `DELETE` with `If-Match` worked but its answer was lost, the same request sent again gets `412`, because the `ETag` it carries is no longer the current one. Read the booking (`status` is `cancelled`) or send the `ETag` of the answer, or none. A `DELETE` of a cancelled booking without `If-Match`, or with its current `ETag` or `*`, is still `200`.
+- **Failed saves**: a request that fails its condition is never saved. If saving fails after the condition held, the answer is `500` without an `ETag` and the booking is as it was.
 
 ## Updating a series
 
@@ -519,9 +543,10 @@ A failed request answers with a status code and a JSON object with an `error` te
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `before is required`, `before must be at least 7 days in the past`, `scope must be one of: cancelled, all`, `dryRun must be true or false`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `If-Match must be * or a list of entity-tags`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `before is required`, `before must be at least 7 days in the past`, `scope must be one of: cancelled, all`, `dryRun must be true or false`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, the booking is cancelled, or the Idempotency-Key was already used with a different request | `the room is already booked at that time`, `a cancelled booking cannot be modified`, `Idempotency-Key was already used with a different request.` |
+| `412` | `If-Match` does not match the current `ETag` of the booking (`PATCH` and `DELETE /bookings/:id` only, see [Conditional updates](#conditional-updates-etag-and-if-match)) | `the booking was changed since it was read; read it again and retry` |
 | `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |
 | `500` | Unexpected server error, including a failed save when `DATA_FILE` is set (the details are only in the server log) | `internal error` |
 

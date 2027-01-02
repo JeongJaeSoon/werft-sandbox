@@ -343,6 +343,14 @@ export function createStore({
     }
   }
 
+  // An If-Match condition that does not hold is a 412 and changes nothing. `ifMatch` is optional: without it
+  // the request has no condition.
+  function assertPrecondition(ifMatch, current) {
+    if (ifMatch && !ifMatch(current)) {
+      throw new BookingError(412, 'the booking was changed since it was read; read it again and retry');
+    }
+  }
+
   // Only confirmed bookings block a room. `ignore` (a booking id, or a Set of ids) lets an update skip
   // the bookings being changed, so they may overlap their own previous time.
   function hasConflict(candidate, ignore) {
@@ -511,10 +519,13 @@ export function createStore({
     // Changes room, title, start and/or end of a confirmed booking. Everything is checked on a
     // copy first and the stored booking is replaced only at the end, so a failed update changes
     // nothing. This must stay synchronous: no `await` between the checks and `bookings.set`.
-    // Returns the booking and whether any value actually changed.
-    update(id, patch) {
+    // Returns the booking and whether any value actually changed. `ifMatch` (optional) is a function that
+    // gets the stored booking and says whether the request's If-Match condition holds; it runs here, in the
+    // same synchronous step as the checks and the write, right after the 404 and before every other check.
+    update(id, patch, { ifMatch } = {}) {
       const current = bookings.get(id);
       if (!current) throw new BookingError(404, 'booking not found');
+      assertPrecondition(ifMatch, current);
       if (current.status !== 'confirmed') {
         throw new BookingError(409, 'a cancelled booking cannot be modified');
       }
@@ -551,9 +562,11 @@ export function createStore({
       return { booking: { ...next }, changed };
     },
 
-    cancel(id) {
+    // `ifMatch` works as in `update`: it is checked after the 404, also for a booking that is already cancelled.
+    cancel(id, { ifMatch } = {}) {
       const booking = bookings.get(id);
       if (!booking) throw new BookingError(404, 'booking not found');
+      assertPrecondition(ifMatch, booking);
       if (booking.status === 'cancelled') return { ...booking };
       const cancelled = { ...booking, status: 'cancelled' };
       const keysBefore = new Map(idempotencyKeys);

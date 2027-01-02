@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,17 +48,25 @@ async function round(stats) {
 
   // Stops the server and starts a new one from the data file; the model must still match.
   async function restart() {
-    if (!PERSIST) return;
+    if (!PERSIST) {
+      await checkEtags(true);
+      return;
+    }
+    const before = await etagsOfServer();
     await stop();
     assert.deepEqual(fs.readdirSync(dir), ['bookings.json'], 'no temporary file is left behind');
     await start();
+    assert.deepEqual(await etagsOfServer(), before, 'the ETags do not change with a restart');
     await checkState();
+    await checkEtags(true);
   }
 
   await start();
 
+  let lastEtag = null; // the ETag header of the last answer, null when it had none
   async function call(method, path, body, expected, headers) {
     const response = await fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
+    lastEtag = response.headers.get('etag');
     const json = await response.json();
     assert.equal(response.status, expected, `${method} ${path}: ${JSON.stringify(json)}`);
     stats.requests += 1;
@@ -82,16 +91,81 @@ async function round(stats) {
   const replays = []; // { path, body, headers, answer }
   let seriesPhase = false;
 
+  // ETags are worked out here again, on their own (not with src/etag.js): the strong ETag of a booking is the
+  // first 16 bytes of the SHA-256 of its JSON with the keys in the fixed order id, room, title, start, end,
+  // status, createdAt (and seriesId when there is one), in base64url and double quotes.
+  const etagOfJson = (item) => {
+    const parts = ['id', 'room', 'title', 'start', 'end', 'status', 'createdAt']
+      .map((field) => `${JSON.stringify(field)}:${JSON.stringify(item[field])}`);
+    if (item.seriesId !== undefined) parts.push(`"seriesId":${JSON.stringify(item.seriesId)}`);
+    const digest = createHash('sha256').update(`{${parts.join(',')}}`, 'utf8').digest();
+    return `"${digest.subarray(0, 16).toString('base64url')}"`;
+  };
+  // The ETag the model expects for a booking now.
+  const expectedEtag = (id) => etagOfJson({
+    id,
+    ...model.get(id),
+    createdAt: new Date(createdAt.get(id)).toISOString(),
+    ...(seriesOf.has(id) ? { seriesId: seriesOf.get(id) } : {}),
+  });
+
+  // GET /bookings/:id for every booking (or for a few, taken in turn on every call) must carry the ETag the
+  // model expects, and the ETag is the one of the JSON that the same answer has.
+  let etagTurn = 0;
+  async function checkEtags(all = false) {
+    const ids = [...model.keys()];
+    const chosen = all ? ids : Array.from({ length: Math.min(4, ids.length) }, () => ids[etagTurn++ % ids.length]);
+    for (const id of chosen) {
+      const json = await call('GET', `/bookings/${id}`, undefined, 200);
+      assert.equal(lastEtag, expectedEtag(id), `ETag of ${id}`);
+      assert.equal(lastEtag, etagOfJson(json), `ETag of the answer for ${id}`);
+    }
+  }
+
+  // The ETag that the server gives every booking now, by id (for the restart check).
+  async function etagsOfServer() {
+    const tags = {};
+    for (const id of model.keys()) {
+      await call('GET', `/bookings/${id}`, undefined, 200);
+      tags[id] = lastEtag;
+    }
+    return tags;
+  }
+
   async function create(input) {
     const { booking } = await call('POST', '/bookings', input, 201);
     model.set(booking.id, view(booking));
     createdAt.set(booking.id, Date.parse(booking.createdAt));
+    assert.equal(lastEtag, expectedEtag(booking.id), 'ETag of the 201 answer');
     return booking;
   }
 
-  async function cancel(id) {
-    await call('DELETE', `/bookings/${id}`, undefined, 200);
+  async function cancel(id, headers) {
+    const json = await call('DELETE', `/bookings/${id}`, undefined, 200, headers);
     model.get(id).status = 'cancelled';
+    assert.equal(lastEtag, expectedEtag(id), 'ETag of the cancelled booking');
+    assert.equal(lastEtag, etagOfJson(json));
+  }
+
+  // If-Match on PATCH and DELETE: a stale, weak or made-up tag is 412 and changes nothing (the ETag of the
+  // booking is still the one the model expects); the current tag works, and then it is stale itself.
+  async function checkConditional(id, title) {
+    const current = expectedEtag(id);
+    for (const value of ['"stale"', `W/${current}`, `"x", W/${current}`]) {
+      await call('PATCH', `/bookings/${id}`, { title: `${title} lost` }, 412, { 'If-Match': value });
+      assert.equal(lastEtag, null, '412 has no ETag');
+    }
+    await call('DELETE', `/bookings/${id}`, undefined, 412, { 'If-Match': '"stale"' });
+    await call('PATCH', `/bookings/${id}`, { title }, 400, { 'If-Match': `${current},` });
+    await call('GET', `/bookings/${id}`, undefined, 200);
+    assert.equal(lastEtag, current, 'a refused request changes nothing');
+    const json = await call('PATCH', `/bookings/${id}`, { title }, 200, { 'If-Match': `"x", ${current}` });
+    model.set(id, view(json.booking));
+    assert.equal(lastEtag, expectedEtag(id));
+    assert.notEqual(lastEtag, current, 'a real change renews the ETag');
+    await call('PATCH', `/bookings/${id}`, { title: `${title} again` }, 412, { 'If-Match': current });
+    await call('PATCH', `/bookings/${id}`, { title }, 200, { 'If-Match': '*' });
+    assert.equal(lastEtag, expectedEtag(id), 'the same title changes nothing, so the ETag stays');
   }
 
   // Compares the server with the model and checks that confirmed bookings of a room never overlap.
@@ -115,6 +189,7 @@ async function round(stats) {
     }
     await checkAvailability();
     await checkRooms();
+    await checkEtags();
     if (seriesPhase) {
       await checkSeriesLists();
       await checkReplays();
@@ -175,6 +250,14 @@ async function round(stats) {
   async function checkReplays() {
     for (const { path, body, headers, answer } of replays) {
       assert.deepEqual(await call('POST', path, body, 201, headers), answer, `retry of ${path}`);
+      if (path === '/bookings') {
+        // The ETag of a retry is the one of the stored answer, whatever happened to the booking since.
+        assert.equal(lastEtag, etagOfJson(answer.booking), `ETag of the retry of ${path}`);
+        const changed = expectedEtag(answer.booking.id) !== lastEtag;
+        assert.equal(changed, JSON.stringify(view(answer.booking)) !== JSON.stringify(model.get(answer.booking.id)));
+      } else {
+        assert.equal(lastEtag, null, `a recurring answer has no ETag (${path})`);
+      }
     }
   }
 
@@ -215,8 +298,13 @@ async function round(stats) {
   // Successful updates change the model; failed ones must leave the server as it was.
   async function patch(id, body, expected) {
     const json = await call('PATCH', `/bookings/${id}`, body, expected);
-    if (expected === 200) model.set(id, view(json.booking));
-    else await checkState();
+    if (expected === 200) {
+      model.set(id, view(json.booking));
+      assert.equal(lastEtag, expectedEtag(id), 'ETag of the updated booking');
+    } else {
+      assert.equal(lastEtag, null, 'an error has no ETag');
+      await checkState();
+    }
     return json;
   }
 
@@ -257,6 +345,7 @@ async function round(stats) {
             await patch(id, { end: '2000-01-01T00:00:00Z' }, 400);
             await patch(id, { start: '2027-02-29T10:00:00Z' }, 400);
             await patch('no-such-booking', { title: 'x' }, 404);
+            await checkConditional(id, `Conditional ${index}`);
             break;
           }
           case 1: {
@@ -288,8 +377,11 @@ async function round(stats) {
             break;
           }
           default: {
-            // A cancelled booking cannot be changed, and its time no longer blocks anyone.
-            await cancel(id);
+            // A cancelled booking cannot be changed, and its time no longer blocks anyone. A stale If-Match
+            // refuses the cancel; the current ETag allows it.
+            await call('DELETE', `/bookings/${id}`, undefined, 412, { 'If-Match': `W/${expectedEtag(id)}` });
+            await cancel(id, { 'If-Match': expectedEtag(id) });
+            await call('PATCH', `/bookings/${id}`, { title: 'Too late' }, 412, { 'If-Match': '"stale"' });
             await patch(id, { title: 'Too late' }, 409);
             await patch(id, { room: otherRoom, start: here.start, end: here.end }, 409);
             const next = ids.get(`${room}:${index + 1}`);
@@ -325,6 +417,7 @@ async function round(stats) {
 
     async function createSeries(input, headers) {
       const answer = await call('POST', '/bookings/recurring', input, 201, headers);
+      assert.equal(lastEtag, null, 'the answer for a recurring request has no ETag');
       assert.equal(answer.bookings.length, input.count);
       assert.deepEqual(answer.bookings.map(({ start, end }) => ({ start, end })), occurrences(input));
       for (const booking of answer.bookings) {
@@ -353,7 +446,13 @@ async function round(stats) {
       assert.equal(answer.total, answer.cancelled + answer.alreadyCancelled + answer.kept);
       assert.deepEqual(answer.bookings.map((item) => item.id), done.map((item) => item.id));
       assert.equal(answer.mail, undefined);
+      const tags = new Map(done.map((item) => [item.id, expectedEtag(item.id)]));
       for (const item of done) model.get(item.id).status = 'cancelled';
+      for (const item of done) {
+        await call('GET', `/bookings/${item.id}`, undefined, 200);
+        assert.equal(lastEtag, expectedEtag(item.id));
+        assert.notEqual(lastEtag, tags.get(item.id), 'a cancelled occurrence has another ETag');
+      }
       return answer;
     }
 
@@ -444,7 +543,18 @@ async function round(stats) {
       }
       if (changed.length === 0) assert.equal(answer.mail, null);
       else assert.match(answer.mail.subject, new RegExp(`: ${changed.length} sessions? from `));
+      const tags = new Map(before.map((item) => [item.id, expectedEtag(item.id)]));
       for (const item of answer.bookings) Object.assign(model.get(item.id), { room: item.room, title: item.title });
+      // Only the occurrences that really changed have another ETag, and an old one no longer works.
+      const changedIds = new Set(changed.map((item) => item.id));
+      for (const item of before) {
+        await call('GET', `/bookings/${item.id}`, undefined, 200);
+        assert.equal(lastEtag, expectedEtag(item.id));
+        assert.equal(lastEtag !== tags.get(item.id), changedIds.has(item.id), `ETag of ${item.id} after the series update`);
+      }
+      if (changed.length > 0) {
+        await call('PATCH', `/bookings/${changed[0].id}`, { title: 'Lost' }, 412, { 'If-Match': tags.get(changed[0].id) });
+      }
       return answer;
     }
 

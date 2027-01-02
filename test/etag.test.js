@@ -1055,3 +1055,42 @@ test('HEAD is only for GET /bookings/:id: other paths and the calendar file of o
     assert.equal((await json(base, 'GET', `/bookings/${booking.id}.ics`)).status, 200);
   });
 });
+
+test('HEAD /bookings/:id on a cancelled booking: 200 with its ETag and length, and 304 for a match or *', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    const cancelled = await json(base, 'DELETE', target);
+    const etag = etagOfResponse(cancelled);
+    const getText = await (await json(base, 'GET', target)).text();
+    const head = await json(base, 'HEAD', target);
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.equal(head.headers.get('etag'), etag);
+    const rawHead = await raw(port, 'HEAD', target, []);
+    assert.equal(rawHead.status, 200);
+    assert.equal(rawHead.body, '');
+    assert.equal(rawHead.headers.get('content-length'), String(Buffer.byteLength(getText)));
+    assert.equal(rawHead.headers.get('etag'), etag);
+    for (const value of [etag, '*']) {
+      const response = await json(base, 'HEAD', target, undefined, { 'If-None-Match': value });
+      assert.equal(response.status, 304, value);
+      assert.equal(await response.text(), '', value);
+      assert.equal(response.headers.get('etag'), etag, value);
+    }
+  });
+});
+
+test('HEAD /bookings/:id%2Eics (a percent-encoded .ics segment) is 404 with an empty body', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const response = await json(base, 'HEAD', `/bookings/${booking.id}%2Eics`);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), '');
+    const rawAnswer = await raw(port, 'HEAD', `/bookings/${booking.id}%2Eics`, []);
+    assert.equal(rawAnswer.status, 404);
+    assert.equal(rawAnswer.body, '');
+  });
+});

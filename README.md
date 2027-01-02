@@ -4,6 +4,8 @@ A small HTTP API for booking rooms for study meetups, also used as a sandbox rep
 
 By default bookings are kept in memory and are lost on restart; set `DATA_FILE` to keep them in a JSON file (see below). The server listens on 127.0.0.1 only and has no authentication.
 
+Please book a room at least one day ahead.
+
 ## Requirements
 
 Node.js 22.9 or newer (CI runs on Node 22 and 24). There are no dependencies to install. The examples below use `curl`.

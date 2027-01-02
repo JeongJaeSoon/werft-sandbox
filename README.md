@@ -6,6 +6,8 @@ By default bookings are kept in memory and are lost on restart; set `DATA_FILE` 
 
 Please book a room at least 48 hours ahead. Cancelling is free.
 
+Rooms can be booked up to four weeks ahead.
+
 Questions about a booking? Open an issue in this repository.
 
 ## Requirements

@@ -953,3 +953,105 @@ test('two clients that read the same ETag: the first PATCH wins, the second one 
     assert.deepEqual(statuses, [200, 412, 412], 'exactly one request got through');
   });
 });
+
+// HEAD /bookings/:id answers like GET /bookings/:id with the same checks and headers, but never with a body.
+test('HEAD /bookings/:id is 200 with the GET headers, an empty body and the GET length', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}`;
+    const get = await json(base, 'GET', target);
+    const getText = await get.text();
+    const head = await json(base, 'HEAD', target);
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.equal(head.headers.get('etag'), etagOfResponse(get));
+    assert.equal(head.headers.get('content-type'), 'application/json');
+    assert.equal(head.headers.get('content-type'), get.headers.get('content-type'));
+    assert.equal(head.headers.get('cache-control'), 'no-store');
+    assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
+    // over the raw socket: the head has the GET length and nothing follows it
+    const rawHead = await raw(port, 'HEAD', target, []);
+    assert.equal(rawHead.status, 200);
+    assert.equal(rawHead.body, '');
+    assert.equal(rawHead.headers.get('content-length'), String(Buffer.byteLength(getText)));
+    assert.equal(rawHead.headers.get('etag'), etagOfResponse(get));
+  });
+});
+
+test('HEAD /bookings/:id with If-None-Match: strong, weak and * are 304 with an empty body', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const target = `/bookings/${booking.id}`;
+    for (const value of [etag, `W/${etag}`, '*', `"made-up", ${etag}`]) {
+      const response = await json(base, 'HEAD', target, undefined, { 'If-None-Match': value });
+      assert.equal(response.status, 304, value);
+      assert.equal(await response.text(), '', value);
+      assert.equal(response.headers.get('etag'), etag, value);
+      assert.equal(response.headers.get('content-type'), null, value);
+      assert.equal(response.headers.get('cache-control'), 'no-store', value);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff', value);
+    }
+    const rawAnswer = await raw(port, 'HEAD', target, [`If-None-Match: ${etag}`]);
+    assert.equal(rawAnswer.status, 304);
+    assert.equal(rawAnswer.body, '');
+    assert.equal(rawAnswer.headers.has('content-type'), false);
+  });
+});
+
+test('HEAD /bookings/:id that does not match If-None-Match is 200 with an empty body and the current ETag', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const etag = etagOfResponse(created);
+    const response = await json(base, 'HEAD', `/bookings/${booking.id}`, undefined, { 'If-None-Match': '"made-up"' });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), '');
+    assert.equal(response.headers.get('etag'), etag);
+    // after a change the old ETag no longer matches, and the new one does
+    const patched = await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Changed' });
+    const newEtag = etagOfResponse(patched);
+    assert.equal((await json(base, 'HEAD', `/bookings/${booking.id}`, undefined, { 'If-None-Match': etag })).status, 200);
+    assert.equal((await json(base, 'HEAD', `/bookings/${booking.id}`, undefined, { 'If-None-Match': newEtag })).status, 304);
+  });
+});
+
+test('HEAD /bookings/:id for an unknown id is 404 with an empty body, and a malformed If-None-Match is 400 with an empty body', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const missing = await json(base, 'HEAD', '/bookings/no-such-id');
+    assert.equal(missing.status, 404);
+    assert.equal(await missing.text(), '');
+    const rawMissing = await raw(port, 'HEAD', '/bookings/no-such-id', []);
+    assert.equal(rawMissing.status, 404);
+    assert.equal(rawMissing.body, '');
+    // the syntax of If-None-Match is checked before the lookup, so this is 400 even for an unknown id
+    const malformed = await json(base, 'HEAD', `/bookings/${booking.id}`, undefined, { 'If-None-Match': 'not-quoted' });
+    assert.equal(malformed.status, 400);
+    assert.equal(await malformed.text(), '');
+    const rawMalformed = await raw(port, 'HEAD', '/bookings/no-such-id', ['If-None-Match: not-quoted']);
+    assert.equal(rawMalformed.status, 400);
+    assert.equal(rawMalformed.body, '');
+    // a malformed percent escape is 400 as well
+    const badEscape = await json(base, 'HEAD', '/bookings/%E0%A4%A');
+    assert.equal(badEscape.status, 400);
+    assert.equal(await badEscape.text(), '');
+  });
+});
+
+test('HEAD is only for GET /bookings/:id: other paths and the calendar file of one booking stay 404', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    for (const target of ['/bookings', '/bookings.csv', '/bookings.ics', '/rooms', `/bookings/${booking.id}.ics`, '/bookings/series/x']) {
+      const response = await json(base, 'HEAD', target);
+      assert.equal(response.status, 404, target);
+      assert.equal(await response.text(), '', target);
+    }
+    // the same endpoints are unchanged for GET
+    assert.equal((await json(base, 'GET', `/bookings/${booking.id}.ics`)).status, 200);
+  });
+});

@@ -129,3 +129,5 @@ SOAK_PERSIST=1 npm run test:soak   # the same, with a DATA_FILE and restarts
 회의는 매주 월요일에 합니다.
 
 회의실은 3층입니다.
+
+간식은 3시입니다.

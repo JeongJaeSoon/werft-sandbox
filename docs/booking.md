@@ -26,6 +26,7 @@ With `DATA_FILE` set, the bookings (cancelled ones included) are loaded from tha
 - **File permissions**: a save keeps the permission bits (`rwx` for owner, group and others) of the existing file, so a `0o600` or `0o640` file is never loosened by the rename; a file created by the first save is `0o600` (owner only). The owner and group of the file are not copied.
 - **Startup checks**: the server refuses to start (one-line error, exit code 1) when the parent directory does not exist or is not writable, when the path is a directory or another non-regular file, when the path itself is a symbolic link (a broken one too; it is never followed or replaced, so use the path of the real file), or when an existing file is invalid: 0 bytes (treated as corrupt, not as empty), not valid JSON, not an object with `version` `1` and a `bookings` array, a record with a missing, unknown or invalid field, a duplicate `id`, an empty or non-text `seriesId`, an invalid Idempotency-Key record (a bad key, a duplicate key, a `bookingId` that matches no booking, or the answer of a recurring request that does not list its occurrences), or two confirmed bookings that overlap in the same room (rooms compared case-insensitively). Nothing is repaired or overwritten. A file that does not exist yet is fine: it is created by the first change.
 - **Save failures**: when writing fails (for example a full disk), the change is undone in memory (a booking, or all occurrences of a recurring request, and the Idempotency-Key record together) and the request answers `500` `internal error`. The cause is only in the server log, and no temporary file is left. The file keeps its previous content.
+- **Pruning**: cancelled and finished bookings stay in the file until [`POST /bookings/prune`](#pruning-old-bookings) deletes them; the server never prunes on its own, also not at startup.
 - **Single process only**: there is no lock file. Run only one server per `DATA_FILE`; two processes would overwrite each other's changes.
 
 ## Endpoints
@@ -54,6 +55,7 @@ The parts of a path that name a booking or a series (`:id` in `/bookings/:id`, `
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking (see below). |
 | `DELETE` | `/bookings/series/:seriesId` | Cancels the confirmed occurrences of a recurring series at once, all or none, optionally only those that end after `from` (see [Cancelling a series](#cancelling-a-series)). `404` if no booking has that `seriesId`. |
+| `POST` | `/bookings/prune` | Deletes old bookings for good, or with `dryRun` only counts them (see [Pruning old bookings](#pruning-old-bookings)). `before` is required. |
 
 Any other path or method gives `404` with `{"error":"not found"}` (there is no `405`). A request target that cannot be read as a path (for example `//`) gives `400` with `{"error":"invalid request URL"}`.
 
@@ -201,7 +203,7 @@ Occurrences keep the **local wall-clock time** in the configured `TIMEZONE` (`As
 - **Same key, different request**: `409` with `{"error":"Idempotency-Key was already used with a different request."}`. Nothing is booked.
 - **Failed first call**: a call that answers `400`, `409` or `500` is not remembered, so the same key can be used again with a valid request.
 - **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
-- **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept, and together they may take at most 4 MiB (4 194 304 bytes). The size of a key is the UTF-8 size of its record as written to `DATA_FILE` (so Korean text and emoji count in bytes), and the answer of a recurring request (up to 52 bookings, about 16 KB) is part of it. When either limit is exceeded, the oldest keys are dropped first (first in, first out) until both hold, and the server logs it. Expired and excess keys are removed at the next saved change. A key whose record alone is larger than the byte limit (only possible with a small custom limit) does not fail the request: the booking is made and answered with `201`, but that key is not remembered, no older key is dropped for it, and a retry is treated as a new request (normally `409`, because the first booking holds the room). Stored answers are never shortened or changed, so the answer after `PATCH` or `DELETE` is still the first `201`. The file format is unchanged (`version` `1`).
+- **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept, and together they may take at most 4 MiB (4 194 304 bytes). The size of a key is the UTF-8 size of its record as written to `DATA_FILE` (so Korean text and emoji count in bytes), and the answer of a recurring request (up to 52 bookings, about 16 KB) is part of it. When either limit is exceeded, the oldest keys are dropped first (first in, first out) until both hold, and the server logs it. Expired and excess keys are removed at the next saved change. A key whose record alone is larger than the byte limit (only possible with a small custom limit) does not fail the request: the booking is made and answered with `201`, but that key is not remembered, no older key is dropped for it, and a retry is treated as a new request (normally `409`, because the first booking holds the room). Stored answers are never shortened or changed, so the answer after `PATCH` or `DELETE` is still the first `201`. A booking that a live key record points at is not removed by [`POST /bookings/prune`](#pruning-old-bookings) either. The file format is unchanged (`version` `1`).
 - **Without the header**: `POST` works as before, so the same request sent twice gives `409`.
 - **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` and `POST /bookings/recurring` read the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
 
@@ -300,6 +302,7 @@ With `includeCancelled=true` the same data gives:
 - Each entry shows the room name of the earliest-created booking of that room, cancelled bookings included; if two have the same creation time, the smaller `id` decides. The name does not depend on `includeCancelled`. A booking keeps the name it was last written with, so a `PATCH` that changes only the case of the room of the earliest booking also changes the name shown for that room.
 - `confirmed` and `cancelled` are always both given, even when one of them is `0`.
 - Without `includeCancelled`, only rooms with at least one confirmed booking are listed. `includeCancelled=true` (exactly `true`, as on `GET /bookings`) also lists rooms whose bookings are all cancelled, with `confirmed` set to `0`. Any other value counts as not set, but `includeCancelled` given more than once is `400`, as on `GET /bookings`.
+- [Pruning](#pruning-old-bookings) deletes bookings, so a room can disappear from this list and the shown name can change when the earliest-created booking of a room is pruned.
 - Rooms are sorted by their lower-case name, in code unit order.
 - With no bookings (or none that match), the answer is `200` with `{ "rooms": [] }`.
 - `room`, `from`, `to` and other query parameters are ignored. There is no time-range filter on this endpoint.
@@ -430,6 +433,43 @@ curl -X DELETE "http://127.0.0.1:3000/bookings/series/$SERIES_ID?from=2027-04-07
 - **Routing**: only `DELETE` is routed on this path. Other methods, and a trailing slash or an extra segment, give the usual `404` (`not found`). The path `/bookings/series` with no id is still read as the booking id `series`.
 - **Idempotency-Key**: the header is not read here. The stored answers of `POST /bookings/recurring` are not changed: a retry of the original request with the same key still returns the first `201` answer, in which the occurrences are `confirmed`, and books nothing. Read the current state with `GET /bookings?seriesId=...&includeCancelled=true`.
 
+## Pruning old bookings
+
+Bookings are never removed by the server on its own, so cancelled and finished ones pile up in memory and in `DATA_FILE`. `POST /bookings/prune` deletes old ones for good. There is no undo: a pruned booking is gone from the server and from `DATA_FILE`, so look first with `dryRun`.
+
+```sh
+curl -X POST http://127.0.0.1:3000/bookings/prune \
+  -d '{ "before": "2027-01-01T00:00:00Z", "dryRun": true }'
+```
+
+- **Body**: a JSON object with `before` (required), `scope` (optional) and `dryRun` (optional); an unknown field is `400`.
+  - `before`: an ISO 8601 time with an offset, checked like `start` and `end`. A booking is a candidate when its `end` is at or before `before` (`end <= before`). This is the opposite of the `from` filter of the list: the candidates are the bookings that `GET /bookings?includeCancelled=true&from=<before>` does not show.
+  - `scope`: `"cancelled"` (the default) prunes only cancelled candidates. `"all"` also prunes confirmed bookings that have ended. Any other value is `400` (`scope must be one of: cancelled, all`).
+  - `dryRun`: `true` or `false` (default `false`); any other value, a string included, is `400`. With `true` nothing is changed or saved.
+- **Minimum age**: `before` must be at least 7 days before the time of the request, otherwise the answer is `400` (`before must be at least 7 days in the past`). So a booking that is running or still to come is never a candidate, cancelled or not. The server side limit is the option `pruneMinAgeMs` of `createStore` (default 7 days, a non-negative integer of milliseconds); the text of the error names the configured value, and with `0` it is `before must not be in the future`. It is not a request parameter.
+- **Validation** is the same with and without `dryRun`: a request that would be refused is refused as a preview too. A body that is not a JSON object is `400`, as on the other `POST` endpoints.
+- **Idempotency-Key bookings are kept**: a candidate that a live [Idempotency-Key](#idempotency-key) record points at (the booking itself, or any occurrence of a recurring request) is not pruned and is counted in `protected`. So a retry of the original request still gets its first `201` answer, and a file that is loaded after a restart still passes the check that every key record points at existing bookings. The record lives 24 hours; after that the next prune can delete the booking, and the expired record is dropped in the same save. The same key then starts a new request.
+- **Answer**: `200` with
+
+```json
+{
+  "before": "2027-01-01T00:00:00.000Z",
+  "scope": "cancelled",
+  "dryRun": false,
+  "matched": 12,
+  "protected": 2,
+  "pruned": 10,
+  "bookings": [ { "id": "...", "status": "cancelled", "...": "..." } ],
+  "bookingsTruncated": false
+}
+```
+
+  `matched` counts the candidates, `protected` those kept because of an Idempotency-Key record, and `pruned` the others: the bookings that are deleted (with `dryRun: true`, that would be deleted), so `matched` is always `protected` + `pruned`. `bookings` lists the pruned ones as booking objects in the order of the list (`start`, `end`, creation time, `id`), at most 100; `bookingsTruncated` is `true` when there were more. `before` is given in UTC.
+- **Nothing to prune**: when `pruned` is `0` (no candidate, or only protected ones), or with `dryRun`, the answer is `200` and nothing is changed or saved, expired Idempotency-Key records included. Otherwise the expired key records are dropped, the bookings are deleted and everything is saved with a single write. If saving fails, nothing is pruned and the answer is `500` `internal error`, as for the other changes. Nothing is written to the log for a normal prune.
+- **Effects on other requests**: a pruned booking is `404` on `GET /bookings/:id`, `GET /bookings/:id.ics`, `PATCH` and `DELETE`, and is gone from the lists, the CSV and calendar downloads and `GET /rooms`. A room whose bookings are all pruned is no longer listed, even with `includeCancelled=true`, and the name shown for a room is that of the earliest-created booking that is left. A series that lost some occurrences still lists and cancels the rest (`total` counts what is left, and the sum of `total` still holds); one that lost all of them is `404` `series not found`. With `scope` `all`, the free time that a pruned confirmed booking took shows up as free in `GET /availability`. The conflict check does not change for any time after `before`.
+- **Storage**: the format is unchanged (`version` `1`), and a file that was pruned can be read by older code. Only one server process may use the file, as for every change.
+- **Routing**: only `POST` is routed on `/bookings/prune`, and the `Idempotency-Key` header is not read (as on `DELETE /bookings/series/:seriesId`). Other methods give the usual `404` (`booking not found` for `GET`, `PATCH` and `DELETE`, because the path is then read as a booking id; `not found` for the rest), and so does a trailing slash or an extra segment.
+
 ## Errors
 
 A failed request answers with a status code and a JSON object with an `error` text (only a `409` from `POST /bookings/recurring` has more: `conflicts`, see [Conflicts with existing bookings](#conflicts-with-existing-bookings)):
@@ -440,7 +480,7 @@ A failed request answers with a status code and a JSON object with an `error` te
 
 | Status | When | Example `error` |
 | --- | --- | --- |
-| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
+| `400` | Invalid input | `invalid request URL`, `title is required`, `request body must be JSON`, `start must be an ISO 8601 time with an offset`, `end must be after start`, `room must not be empty`, `room may be given only once`, `includeCancelled may be given only once`, `unknown field: id`, `at least one of room, title, start, end is required`, `request body must be a JSON object`, `room must not contain control characters`, `title must be at most 200 characters`, `from must not be empty`, `from may be given only once`, `from must be an ISO 8601 time with an offset`, `to must be after from` (same for `to`), `Idempotency-Key must be 1 to 255 visible ASCII characters`, `Idempotency-Key may be given only once`, `frequency must be one of: daily, weekly`, `count must be an integer from 1 to 52`, `before is required`, `before must be at least 7 days in the past`, `scope must be one of: cancelled, all`, `dryRun must be true or false`, `occurrence 2 overlaps occurrence 1`, `the start of occurrence 2 does not exist in Europe/Berlin (daylight saving time gap)` |
 | `404` | Unknown booking id, path or method | `booking not found`, `not found` |
 | `409` | The room is taken, the booking is cancelled, or the Idempotency-Key was already used with a different request | `the room is already booked at that time`, `a cancelled booking cannot be modified`, `Idempotency-Key was already used with a different request.` |
 | `413` | Request body over 10 000 bytes, by its `Content-Length` header or by the bytes actually received | `request body is too large` |

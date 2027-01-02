@@ -81,6 +81,12 @@ export const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,255}$/;
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MAX_IDEMPOTENCY_KEYS = 1000;
 export const DEFAULT_MAX_IDEMPOTENCY_BYTES = 4 * 1024 * 1024;
+// POST /bookings/prune: the fields of the request body, the scopes, the default minimum age of `before`
+// and the most bookings that are listed in the answer.
+export const DEFAULT_PRUNE_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const PRUNE_SCOPES = ['cancelled', 'all'];
+export const MAX_PRUNE_LISTED = 100;
+const PRUNE_FIELDS = ['before', 'scope', 'dryRun'];
 const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'createdAt'];
 const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
 
@@ -187,11 +193,20 @@ const compareBookings = (a, b) =>
   a.createdAt - b.createdAt ||
   (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+// A duration for an error message, in the largest whole unit: 604800000 is "7 days".
+function describeDuration(ms) {
+  for (const [unit, size] of [['day', 86_400_000], ['hour', 3_600_000], ['minute', 60_000], ['second', 1000]]) {
+    if (ms % size === 0) return `${ms / size} ${unit}${ms / size === 1 ? '' : 's'}`;
+  }
+  return `${ms} milliseconds`;
+}
+
 // Without `dataFile` (unset, empty or only spaces) the bookings live in memory only.
 // With it, they are loaded from that file at creation (an invalid file throws, so the server
 // does not start) and written back after every change. `storage` is `{ load, save }` and lets
-// tests replace the file handling. `now`, `idempotencyTtlMs`, `maxIdempotencyKeys` and
-// `maxIdempotencyBytes` can be injected so that expiry and the size limits can be tested.
+// tests replace the file handling. `now`, `idempotencyTtlMs`, `maxIdempotencyKeys`,
+// `maxIdempotencyBytes` and `pruneMinAgeMs` can be injected so that expiry, the size limits and the
+// minimum age of `prune` can be tested.
 export function createStore({
   dataFile,
   storage,
@@ -199,6 +214,7 @@ export function createStore({
   idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
   maxIdempotencyKeys = DEFAULT_MAX_IDEMPOTENCY_KEYS,
   maxIdempotencyBytes = DEFAULT_MAX_IDEMPOTENCY_BYTES,
+  pruneMinAgeMs = DEFAULT_PRUNE_MIN_AGE_MS,
 } = {}) {
   if (!Number.isSafeInteger(idempotencyTtlMs) || idempotencyTtlMs <= 0) {
     throw new Error('idempotencyTtlMs must be a positive integer');
@@ -208,6 +224,9 @@ export function createStore({
   }
   if (!Number.isSafeInteger(maxIdempotencyBytes) || maxIdempotencyBytes <= 0) {
     throw new Error('maxIdempotencyBytes must be a positive integer');
+  }
+  if (!Number.isSafeInteger(pruneMinAgeMs) || pruneMinAgeMs < 0) {
+    throw new Error('pruneMinAgeMs must be a non-negative integer');
   }
   const bookings = new Map();
   const idempotencyKeys = new Map();
@@ -576,6 +595,75 @@ export function createStore({
           .map((booking) => ({ ...booking, status: 'cancelled' }))
           .sort(compareBookings),
       };
+    },
+
+    // Deletes old bookings for good. `input` is the request body: `before` (required, an ISO 8601 time
+    // with an offset), `scope` (`cancelled`, the default, or `all`) and `dryRun` (a boolean, default false).
+    // A booking is a candidate when `end <= before` (the opposite of the `from` filter of `list`) and,
+    // for the scope `cancelled`, when it is cancelled. `before` must be at least `pruneMinAgeMs` before
+    // now, so a booking that is running or still to come is never a candidate. A candidate that a live
+    // Idempotency-Key record points at (alone or as an occurrence of a recurring request) is kept, so
+    // that a retry still gets its first answer and a reloaded file still passes `restoreKeyRecord`.
+    // Everything is validated first, also for a dry run. With nothing to delete, or with `dryRun`, nothing
+    // is changed or saved (not even expired key records). Otherwise expired key records are dropped, the
+    // bookings are deleted and everything is saved once; a failed save puts bookings (in their old order)
+    // and key records back. Like `cancel`, it must stay synchronous.
+    // Returns the counts and the first `MAX_PRUNE_LISTED` bookings that are (or with `dryRun` would be)
+    // deleted, in the order of `list`.
+    prune(input) {
+      const time = now();
+      if (!isPlainObject(input)) throw new BookingError(400, 'request body must be a JSON object');
+      const unknown = Object.keys(input).find((key) => !PRUNE_FIELDS.includes(key));
+      if (unknown !== undefined) throw new BookingError(400, `unknown field: ${unknown}`);
+      if (!('before' in input)) throw new BookingError(400, 'before is required');
+      const before = parseTime(input.before, 'before');
+      const scope = 'scope' in input ? input.scope : 'cancelled';
+      if (!PRUNE_SCOPES.includes(scope)) {
+        throw new BookingError(400, `scope must be one of: ${PRUNE_SCOPES.join(', ')}`);
+      }
+      const dryRun = 'dryRun' in input ? input.dryRun : false;
+      if (typeof dryRun !== 'boolean') throw new BookingError(400, 'dryRun must be true or false');
+      if (before > time - pruneMinAgeMs) {
+        throw new BookingError(
+          400,
+          pruneMinAgeMs === 0
+            ? 'before must not be in the future'
+            : `before must be at least ${describeDuration(pruneMinAgeMs)} in the past`,
+        );
+      }
+
+      const matched = [...bookings.values()].filter(
+        (booking) => booking.end <= before && (scope === 'all' || booking.status === 'cancelled'),
+      );
+      const referenced = new Set();
+      for (const record of idempotencyKeys.values()) {
+        if (isExpired(record, time)) continue;
+        referenced.add(record.bookingId);
+        for (const item of record.response.bookings ?? []) referenced.add(item.id);
+      }
+      const targets = matched.filter((booking) => !referenced.has(booking.id));
+      const result = {
+        before,
+        scope,
+        dryRun,
+        matched: matched.length,
+        protected: matched.length - targets.length,
+        pruned: targets.length,
+        bookings: targets.sort(compareBookings).slice(0, MAX_PRUNE_LISTED).map((booking) => ({ ...booking })),
+        bookingsTruncated: targets.length > MAX_PRUNE_LISTED,
+      };
+      if (dryRun || targets.length === 0) return result;
+
+      const bookingsBefore = new Map(bookings);
+      const keysBefore = new Map(idempotencyKeys);
+      pruneKeys(time);
+      for (const booking of targets) bookings.delete(booking.id);
+      persist(() => {
+        bookings.clear();
+        for (const [id, booking] of bookingsBefore) bookings.set(id, booking);
+        putBackKeys(keysBefore);
+      });
+      return result;
     },
 
     get(id) {

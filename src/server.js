@@ -242,6 +242,21 @@ export function createApp({
       });
       return [201, response];
     }
+    // Deletes old bookings for good (or, with dryRun, only counts them). Only POST, like recurring; the
+    // Idempotency-Key header is not read. Must come before the generic /bookings/:id match.
+    if (pathname === '/bookings/prune' && request.method === 'POST') {
+      const result = store.prune(await readJson(request));
+      return [200, {
+        before: new Date(result.before).toISOString(),
+        scope: result.scope,
+        dryRun: result.dryRun,
+        matched: result.matched,
+        protected: result.protected,
+        pruned: result.pruned,
+        bookings: result.bookings.map(toJson),
+        bookingsTruncated: result.bookingsTruncated,
+      }];
+    }
     if (pathname === '/bookings') {
       if (request.method === 'GET') return [200, store.list(parseListQuery(searchParams)).map(toJson)];
       if (request.method === 'POST') {

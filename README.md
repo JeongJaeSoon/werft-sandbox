@@ -93,6 +93,12 @@ To see when room `A` is still free, ask for the free slots in a time range (`roo
 curl "http://127.0.0.1:3000/availability?room=A&from=2027-03-24T09:00:00Z&to=2027-03-24T18:00:00Z"
 ```
 
+Bookings are never deleted on their own. To remove old ones for good, use `POST /bookings/prune` with a required `before` time (at least 7 days in the past); by default only cancelled bookings that ended at or before it are removed (`"scope": "all"` also removes finished confirmed ones), and `"dryRun": true` only counts them. Bookings that a live `Idempotency-Key` record still points at are kept. Details are in [docs/booking.md](docs/booking.md#pruning-old-bookings).
+
+```sh
+curl -X POST http://127.0.0.1:3000/bookings/prune -d '{ "before": "2027-01-01T00:00:00Z", "dryRun": true }'
+```
+
 To list the rooms that have bookings, with their confirmed and cancelled counts (add `includeCancelled=true` to also list rooms with only cancelled bookings):
 
 ```sh

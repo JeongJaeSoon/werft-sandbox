@@ -66,7 +66,7 @@ The `id` is different for every booking. Two kinds of times appear here:
 
 The mail is only built, never sent.
 
-Bookings are made in full hours.
+Rooms are booked in full hours.
 
 Copy the `id` from your own answer into a shell variable (the value below is the one from the example), then use it to read and cancel the booking:
 

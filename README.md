@@ -6,7 +6,7 @@ By default bookings are kept in memory and are lost on restart; set `DATA_FILE` 
 
 Please book a room at least 24 hours ahead.
 
-Cancelling a booking is free.
+Cancelling a booking is free of charge.
 
 ## Requirements
 

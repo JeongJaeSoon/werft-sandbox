@@ -332,3 +332,52 @@ test('a failed save does not change the permission bits of the file', posixOnly,
   }
   assert.equal(modeOf(file), 0o640);
 });
+
+test('a v1 file whose Idempotency-Key records exceed the limits still loads and is trimmed in memory only', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const file = path.join(freshDir(), 'bookings.json');
+  let time = 50_000;
+  const writer = createStore({ dataFile: file, now: () => time });
+  const made = [];
+  for (const [index, key] of ['old-a', 'old-b', 'old-c', 'old-d'].entries()) {
+    time += 10;
+    made.push(writer.createOnce(slot(`${10 + index}:00`, `${10 + index}:30`), { idempotencyKey: key }));
+  }
+  const written = fs.readFileSync(file, 'utf8');
+  const onDisk = JSON.parse(written);
+  assert.equal(onDisk.version, 1);
+  assert.equal(onDisk.idempotencyKeys.length, 4);
+  const one = Buffer.byteLength(JSON.stringify(onDisk.idempotencyKeys[0]), 'utf8');
+
+  // A byte limit that holds two of the four records: the file is accepted, the two oldest are dropped.
+  const small = createStore({ dataFile: file, now: () => time, maxIdempotencyBytes: one * 2 + 10 });
+  assert.equal(small.list().length, 4, 'every booking is loaded');
+  assert.equal(fs.readFileSync(file, 'utf8'), written, 'loading does not rewrite the file');
+  assert.equal(small.createOnce(slot('13:00', '13:30'), { idempotencyKey: 'old-d' }).replayed, true);
+  assert.equal(small.createOnce(slot('12:00', '12:30'), { idempotencyKey: 'old-c' }).response.booking.id, made[2].response.booking.id);
+  assert.throws(() => small.createOnce(slot('10:00', '10:30'), { idempotencyKey: 'old-a' }), { status: 409 });
+  small.create(slot('15:00', '16:00')); // the next saved change writes the trimmed records
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).idempotencyKeys.map((item) => item.key), ['old-c', 'old-d']);
+
+  // The same happens with the key count limit, and expired records are dropped on load too.
+  fs.writeFileSync(file, written);
+  const few = createStore({ dataFile: file, now: () => time, maxIdempotencyKeys: 1 });
+  assert.equal(few.createOnce(slot('13:00', '13:30'), { idempotencyKey: 'old-d' }).replayed, true);
+  assert.throws(() => few.createOnce(slot('12:00', '12:30'), { idempotencyKey: 'old-c' }), { status: 409 });
+  const later = createStore({ dataFile: file, now: () => time + 1_000_000, idempotencyTtlMs: 500 });
+  assert.equal(later.list().length, 4);
+  assert.throws(() => later.createOnce(slot('13:00', '13:30'), { idempotencyKey: 'old-d' }), { status: 409 });
+});
+
+test('the byte limit keeps records across restarts, and the file keeps format version 1', () => {
+  const file = path.join(freshDir(), 'bookings.json');
+  const first = createStore({ dataFile: file });
+  const made = first.createOnce(slot('10:00', '11:00', { title: '한글 스터디 😀' }), { idempotencyKey: 'utf8-1' });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(saved.version, 1);
+  const size = Buffer.byteLength(JSON.stringify(saved.idempotencyKeys[0]), 'utf8');
+  const second = createStore({ dataFile: file, maxIdempotencyBytes: size });
+  const retry = second.createOnce(slot('10:00', '11:00', { title: '한글 스터디 😀' }), { idempotencyKey: 'utf8-1' });
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.response.booking.id, made.response.booking.id);
+});

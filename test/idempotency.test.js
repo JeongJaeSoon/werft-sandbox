@@ -7,7 +7,7 @@ import { connect } from 'node:net';
 import { after, test } from 'node:test';
 import { createApp } from '../src/server.js';
 import { createFileStorage } from '../src/storage.js';
-import { createStore } from '../src/store.js';
+import { createStore, DEFAULT_MAX_IDEMPOTENCY_BYTES } from '../src/store.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'idempotency-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -431,4 +431,164 @@ test('beyond the limit, the oldest key is dropped first and the newer ones still
 test('the limits must be positive integers', () => {
   assert.throws(() => createStore({ maxIdempotencyKeys: 0 }), /maxIdempotencyKeys/);
   assert.throws(() => createStore({ idempotencyTtlMs: -1 }), /idempotencyTtlMs/);
+});
+
+// A store that keeps what it is asked to save in memory. `fail` makes the next saves throw.
+function memoryStorage() {
+  const storage = {
+    saved: { bookings: [], idempotencyKeys: [] },
+    fail: false,
+    load: () => ({ bookings: [], idempotencyKeys: [] }),
+    save(data) {
+      if (storage.fail) throw new Error('disk trouble');
+      storage.saved = JSON.parse(JSON.stringify(data));
+    },
+  };
+  return storage;
+}
+const utf8Bytes = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+
+// The size of the one key record that `create` writes, in bytes, for a request like `extra`.
+function recordSize(extra = {}, key = 'size-0') {
+  const storage = memoryStorage();
+  createStore({ storage }).createOnce(slot('10:00', '11:00', extra), { idempotencyKey: key });
+  return utf8Bytes(storage.saved.idempotencyKeys[0]);
+}
+
+test('the default byte limit is 4 MiB and maxIdempotencyBytes must be a positive integer', () => {
+  assert.equal(DEFAULT_MAX_IDEMPOTENCY_BYTES, 4 * 1024 * 1024);
+  for (const bad of [0, -1, 1.5, Number.NaN, '100']) {
+    assert.throws(() => createStore({ maxIdempotencyBytes: bad }), /maxIdempotencyBytes/);
+  }
+});
+
+test('beyond the byte limit, the oldest keys are dropped first even when there are few keys', (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const size = recordSize();
+  let time = 10_000;
+  const store = createStore({ now: () => time, maxIdempotencyBytes: size * 2 + 10 });
+  time += 1; const a = store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-a' });
+  time += 1; const b = store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' });
+  assert.equal(warnings.mock.callCount(), 0, 'two records fit');
+  time += 1; store.createOnce(slot('12:00', '13:00'), { idempotencyKey: 'size-c' });
+  assert.equal(warnings.mock.callCount(), 1, 'the eviction is logged');
+
+  assert.equal(store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' }).response.booking.id, b.response.booking.id);
+  assert.equal(store.createOnce(slot('12:00', '13:00'), { idempotencyKey: 'size-c' }).replayed, true);
+  const evicted = store.createOnce(slot('14:00', '15:00'), { idempotencyKey: 'size-a' });
+  assert.equal(evicted.replayed, false, 'size-a was the oldest and is no longer remembered');
+  assert.notEqual(evicted.response.booking.id, a.response.booking.id);
+});
+
+test('the size of a record is its UTF-8 size, so Korean text and emoji count in bytes', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const title = '한글 스터디 😀';
+  const extra = { title };
+  const size = recordSize(extra);
+  assert.ok(size > JSON.stringify(title).length + recordSize({ title: 'x'.repeat(title.length) }) - title.length,
+    'more bytes than characters');
+  const stored = (limit) => {
+    const store = createStore({ maxIdempotencyBytes: limit });
+    const first = store.createOnce(slot('10:00', '11:00', extra), { idempotencyKey: 'size-0' });
+    const retry = store.createOnce(slot('10:00', '11:00', extra), { idempotencyKey: 'size-0' });
+    return { first, retry };
+  };
+  // Exactly the size fits (the limit is inclusive); one byte less does not.
+  assert.equal(stored(size).retry.replayed, true);
+  assert.throws(() => stored(size - 1), (error) => error.status === 409);
+});
+
+test('expired keys go first, so the count and byte limits only drop live keys that are over them', (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const size = recordSize();
+  let time = 1_000;
+  const store = createStore({ now: () => time, idempotencyTtlMs: 100, maxIdempotencyKeys: 3, maxIdempotencyBytes: size * 2 + 10 });
+  store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-a' });
+  time += 10; store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' });
+  time += 95; // size-a has expired, size-b is live
+  store.createOnce(slot('12:00', '13:00'), { idempotencyKey: 'size-c' });
+  assert.equal(warnings.mock.callCount(), 0, 'the expired key made room, so nothing live was dropped');
+  assert.equal(store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' }).replayed, true);
+  time += 1; store.createOnce(slot('13:00', '14:00'), { idempotencyKey: 'size-d' });
+  assert.equal(warnings.mock.callCount(), 1, 'now three live keys are over the byte limit');
+  // size-b is gone, so its retry is a new request that collides with the booking it made.
+  assert.throws(() => store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' }), (error) => error.status === 409);
+});
+
+test('a record larger than the byte limit is not kept, drops no other key, and the booking is still made', (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const small = recordSize();
+  const big = recordSize({ title: 'x'.repeat(150) }, 'size-big');
+  assert.ok(big > small);
+  const storage = memoryStorage();
+  const store = createStore({ storage, maxIdempotencyBytes: small + 10 });
+  const first = store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-0' });
+
+  const large = slot('11:00', '12:00', { title: 'x'.repeat(150) });
+  const made = store.createOnce(large, { idempotencyKey: 'size-big' });
+  assert.equal(made.replayed, false);
+  assert.equal(made.response.booking.title, 'x'.repeat(150));
+  assert.equal(store.list().length, 2, 'both bookings exist');
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.deepEqual(storage.saved.idempotencyKeys.map((record) => record.key), ['size-0'], 'only the small record is saved');
+  assert.equal(storage.saved.bookings.length, 2);
+
+  assert.equal(store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-0' }).response.booking.id, first.response.booking.id);
+  // The big one was not remembered, so its retry is a new request and collides with the booking it made.
+  assert.throws(() => store.createOnce(large, { idempotencyKey: 'size-big' }), (error) => error.status === 409);
+});
+
+test('a recurring answer larger than the byte limit is booked and answered but not kept', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const storage = memoryStorage();
+  const store = createStore({ storage, maxIdempotencyBytes: 2000 });
+  const input = { room: 'A', title: 'Weekly', start: '2027-03-10T10:00:00+09:00', end: '2027-03-10T11:00:00+09:00', frequency: 'weekly', count: 20 };
+  const expand = ({ start, end, count }) => Array.from({ length: count }, (_, index) => ({
+    start: start + index * 7 * 86_400_000,
+    end: end + index * 7 * 86_400_000,
+  }));
+  const { response } = store.createSeries(input, {
+    idempotencyKey: 'series-big',
+    expand,
+    respond: ({ seriesId, bookings }) => ({ seriesId, bookings, mail: null }),
+  });
+  assert.equal(response.bookings.length, 20);
+  assert.equal(store.list().length, 20);
+  assert.deepEqual(storage.saved.idempotencyKeys, []);
+});
+
+test('a failed save puts the records and their byte total back, so later evictions stay exact', (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const size = recordSize();
+  let time = 10_000;
+  const storage = memoryStorage();
+  const store = createStore({ storage, now: () => time, maxIdempotencyBytes: size * 2 + 10 });
+  time += 1; store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-a' });
+  time += 1; const b = store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' });
+
+  storage.fail = true;
+  time += 1;
+  assert.throws(() => store.createOnce(slot('12:00', '13:00'), { idempotencyKey: 'size-c' }), /disk trouble/);
+  storage.fail = false;
+  assert.equal(warnings.mock.callCount(), 1, 'the eviction of the failed change was logged once, and then undone');
+  assert.equal(store.list().length, 2);
+  assert.deepEqual(storage.saved.idempotencyKeys.map((record) => record.key), ['size-a', 'size-b']);
+  assert.equal(store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-a' }).replayed, true, 'size-a is back');
+
+  time += 1; store.createOnce(slot('12:00', '13:00'), { idempotencyKey: 'size-c' });
+  assert.deepEqual(storage.saved.idempotencyKeys.map((record) => record.key), ['size-b', 'size-c'], 'exactly one record was dropped');
+  assert.equal(store.createOnce(slot('11:00', '12:00'), { idempotencyKey: 'size-b' }).response.booking.id, b.response.booking.id);
+});
+
+test('an oversized record whose save fails leaves the older records alone', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const small = recordSize();
+  const storage = memoryStorage();
+  const store = createStore({ storage, maxIdempotencyBytes: small + 10 });
+  store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-0' });
+  storage.fail = true;
+  assert.throws(() => store.createOnce(slot('11:00', '12:00', { title: 'x'.repeat(150) }), { idempotencyKey: 'size-big' }), /disk trouble/);
+  storage.fail = false;
+  assert.equal(store.list().length, 1);
+  assert.equal(store.createOnce(slot('10:00', '11:00'), { idempotencyKey: 'size-0' }).replayed, true);
 });

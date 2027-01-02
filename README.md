@@ -103,7 +103,7 @@ If something goes wrong, the answer is a JSON object such as `{"error":"the room
 
 ## Keeping bookings across restarts
 
-Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist; the path itself must not be a symbolic link). Bookings (recurring ones carry an optional `seriesId`; a file that holds one cannot be read by older code) and `Idempotency-Key` records are then loaded at startup and saved atomically, together, after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
+Set `DATA_FILE` to a file path, for example `DATA_FILE=data/bookings.json` in `.env` (the directory must already exist; the path itself must not be a symbolic link). Bookings (recurring ones carry an optional `seriesId`; a file that holds one cannot be read by older code) and `Idempotency-Key` records are then loaded at startup and saved atomically, together, after every change; an unusable path or an invalid file stops the server at startup instead of being overwritten. Leave it unset or empty to keep everything in memory. `Idempotency-Key` records are limited to 1,000 keys and 4 MiB in total; the oldest are dropped first, and the file format stays version 1. Run only one server per file: there is no lock. Details are in [docs/booking.md](docs/booking.md#persistence).
 
 ## Test
 

@@ -80,6 +80,7 @@ const MAX_TIME = 8.64e15; // the largest time a Date can hold
 export const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,255}$/;
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MAX_IDEMPOTENCY_KEYS = 1000;
+export const DEFAULT_MAX_IDEMPOTENCY_BYTES = 4 * 1024 * 1024;
 const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'createdAt'];
 const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
 
@@ -189,14 +190,15 @@ const compareBookings = (a, b) =>
 // Without `dataFile` (unset, empty or only spaces) the bookings live in memory only.
 // With it, they are loaded from that file at creation (an invalid file throws, so the server
 // does not start) and written back after every change. `storage` is `{ load, save }` and lets
-// tests replace the file handling. `now`, `idempotencyTtlMs` and `maxIdempotencyKeys` can be
-// injected so that expiry and the size limit can be tested.
+// tests replace the file handling. `now`, `idempotencyTtlMs`, `maxIdempotencyKeys` and
+// `maxIdempotencyBytes` can be injected so that expiry and the size limits can be tested.
 export function createStore({
   dataFile,
   storage,
   now = () => Date.now(),
   idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
   maxIdempotencyKeys = DEFAULT_MAX_IDEMPOTENCY_KEYS,
+  maxIdempotencyBytes = DEFAULT_MAX_IDEMPOTENCY_BYTES,
 } = {}) {
   if (!Number.isSafeInteger(idempotencyTtlMs) || idempotencyTtlMs <= 0) {
     throw new Error('idempotencyTtlMs must be a positive integer');
@@ -204,8 +206,23 @@ export function createStore({
   if (!Number.isSafeInteger(maxIdempotencyKeys) || maxIdempotencyKeys <= 0) {
     throw new Error('maxIdempotencyKeys must be a positive integer');
   }
+  if (!Number.isSafeInteger(maxIdempotencyBytes) || maxIdempotencyBytes <= 0) {
+    throw new Error('maxIdempotencyBytes must be a positive integer');
+  }
   const bookings = new Map();
   const idempotencyKeys = new Map();
+  // The size of a key record is its UTF-8 JSON size, as it is written to the data file. Records are
+  // never changed after they are made, so the size is kept per record object: putting the old record
+  // objects back after a failed save also puts their sizes back, and there is no separate total to undo.
+  const recordBytes = new WeakMap();
+  const sizeOf = (record) => {
+    let bytes = recordBytes.get(record);
+    if (bytes === undefined) {
+      bytes = Buffer.byteLength(JSON.stringify(record), 'utf8');
+      recordBytes.set(record, bytes);
+    }
+    return bytes;
+  };
   const file = typeof dataFile === 'string' ? dataFile.trim() : '';
   storage ??= file === '' ? undefined : createFileStorage(file);
 
@@ -247,32 +264,39 @@ export function createStore({
     return restored;
   }
 
+  // A key record is live for `idempotencyTtlMs` after it was created; `liveKeyRecord` ignores expired ones.
+  const isExpired = (record, time) => time - record.createdAt >= idempotencyTtlMs;
+
   if (storage) {
     const loaded = storage.load();
     for (const [id, record] of restore(loaded.bookings)) bookings.set(id, record);
     for (const [key, record] of restoreKeys(loaded.idempotencyKeys, bookings)) idempotencyKeys.set(key, record);
+    // A file written with other limits is still accepted: in memory only, expired records and the oldest
+    // excess ones are dropped. The file itself is rewritten by the next saved change.
+    pruneKeys(now());
   }
-
-  // A key record is live for `idempotencyTtlMs` after it was created; `liveKeyRecord` ignores expired ones.
-  const isExpired = (record, time) => time - record.createdAt >= idempotencyTtlMs;
 
   function liveKeyRecord(key, time) {
     const record = idempotencyKeys.get(key);
     return record && !isExpired(record, time) ? record : undefined;
   }
 
-  // Drops the expired key records, then the oldest ones while there are more than the limit.
-  // It runs only inside a change that is saved, so a failed change leaves the records as they were.
+  // Drops the expired key records, then the oldest ones while there are more than `maxIdempotencyKeys`
+  // or while together they are larger than `maxIdempotencyBytes`. It runs only inside a change that is
+  // saved, so a failed change leaves the records as they were.
   function pruneKeys(time) {
     for (const [key, record] of idempotencyKeys) {
       if (isExpired(record, time)) idempotencyKeys.delete(key);
     }
-    while (idempotencyKeys.size > maxIdempotencyKeys) {
+    let bytes = 0;
+    for (const record of idempotencyKeys.values()) bytes += sizeOf(record);
+    while (idempotencyKeys.size > maxIdempotencyKeys || bytes > maxIdempotencyBytes) {
       let oldest;
       for (const record of idempotencyKeys.values()) {
         if (oldest === undefined || record.createdAt < oldest.createdAt) oldest = record;
       }
       idempotencyKeys.delete(oldest.key);
+      bytes -= sizeOf(oldest);
       console.warn('idempotency key limit reached: the oldest key was dropped');
     }
   }
@@ -327,13 +351,17 @@ export function createStore({
     for (const booking of added) bookings.set(booking.id, booking);
     if (idempotencyKey !== undefined) {
       idempotencyKeys.delete(idempotencyKey); // an expired record with the same key
-      idempotencyKeys.set(idempotencyKey, {
+      const record = {
         key: idempotencyKey,
         fingerprint,
         bookingId: added[0].id,
         response: structuredClone(response),
         createdAt: time,
-      });
+      };
+      // A record larger than the whole byte limit is not kept, and no older record is dropped for it:
+      // the booking is still made and answered with 201, only a retry is no longer recognised.
+      if (sizeOf(record) <= maxIdempotencyBytes) idempotencyKeys.set(idempotencyKey, record);
+      else console.warn('idempotency record larger than the byte limit was not kept');
     }
     pruneKeys(time);
     persist(() => {

@@ -273,9 +273,18 @@ export function createApp({
         return [201, response];
       }
     }
-    // Cancels a whole series. `from` is checked before the series is looked up, so a bad `from` is a 400
-    // even for an unknown series. Only DELETE; other methods fall through to the 404 below.
+    // Changes the room and/or title of a whole series (PATCH), or cancels it (DELETE). `from` is checked before
+    // the series is looked up, so a bad `from` is a 400 even for an unknown series. Other methods fall through
+    // to the 404 below.
     const seriesMatch = pathname.match(/^\/bookings\/series\/([^/]+)$/);
+    if (seriesMatch && request.method === 'PATCH') {
+      const seriesId = decodeSegment(seriesMatch[1]);
+      const fromTime = parseTimeParam(searchParams, 'from');
+      const { bookings, ...counts } = store.updateSeries(seriesId, await readJson(request), { from: fromTime });
+      // Like PATCH /bookings/:id, a real change renews the confirmation mail (one summary mail here).
+      const mail = bookings.length > 0 ? seriesConfirmationMail(bookings, { from, timeZone }) : null;
+      return [200, { seriesId, ...counts, bookings: bookings.map(toJson), mail }];
+    }
     if (seriesMatch && request.method === 'DELETE') {
       const seriesId = decodeSegment(seriesMatch[1]);
       const from = parseTimeParam(searchParams, 'from');

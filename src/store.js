@@ -87,6 +87,9 @@ export const DEFAULT_PRUNE_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const PRUNE_SCOPES = ['cancelled', 'all'];
 export const MAX_PRUNE_LISTED = 100;
 const PRUNE_FIELDS = ['before', 'scope', 'dryRun'];
+
+// PATCH /bookings/series/:seriesId: only these fields can be changed for a whole series.
+const SERIES_PATCHABLE_FIELDS = ['room', 'title'];
 const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'createdAt'];
 const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
 
@@ -340,12 +343,12 @@ export function createStore({
     }
   }
 
-  // Only confirmed bookings block a room. `ignoreId` lets an update skip the booking being changed,
-  // so it may overlap its own previous time.
-  function hasConflict(candidate, ignoreId) {
+  // Only confirmed bookings block a room. `ignore` (a booking id, or a Set of ids) lets an update skip
+  // the bookings being changed, so they may overlap their own previous time.
+  function hasConflict(candidate, ignore) {
     for (const other of bookings.values()) {
       if (
-        other.id !== ignoreId &&
+        !(ignore instanceof Set ? ignore.has(other.id) : other.id === ignore) &&
         other.status === 'confirmed' &&
         roomKey(other.room) === roomKey(candidate.room) &&
         overlaps(candidate, other)
@@ -356,8 +359,8 @@ export function createStore({
     return false;
   }
 
-  function assertNoConflict(candidate, ignoreId) {
-    if (hasConflict(candidate, ignoreId)) {
+  function assertNoConflict(candidate, ignore) {
+    if (hasConflict(candidate, ignore)) {
       throw new BookingError(409, 'the room is already booked at that time');
     }
   }
@@ -595,6 +598,81 @@ export function createStore({
           .map((booking) => ({ ...booking, status: 'cancelled' }))
           .sort(compareBookings),
       };
+    },
+
+    // Changes `room` and/or `title` of the confirmed occurrences of one series, all or none. `patch` is the
+    // request body (exactly `room` and/or `title`); with `from` (epoch ms) only occurrences with `end > from`
+    // are changed, the same rule as `cancelSeries` and the `from` filter of `list`. The body is validated
+    // before the series is looked up, so a bad body is a 400 even for an unknown series. Cancelled
+    // occurrences are left alone and counted in `alreadyCancelled`; confirmed ones that end at or before `from`
+    // are counted in `kept`; targets that already have the new values are counted in `unchanged`. So
+    // `total === updated + unchanged + alreadyCancelled + kept`. `bookings` holds only the occurrences that
+    // really changed, in the order of `list`. A changed `room` is checked against the confirmed bookings that
+    // are not targets (`kept` occurrences included) and between the targets themselves; every colliding
+    // target is reported as `{ id, occurrence, start, end }` (`occurrence` is the 1-based position among the
+    // targets in list order) in a 409 and nothing is changed. Nothing really changed saves nothing and leaves
+    // the key records alone; a real change drops expired key records, is saved once and is undone as a whole
+    // when saving fails. Like `cancelSeries`, it must stay synchronous.
+    updateSeries(seriesId, patch, { from } = {}) {
+      if (!isPlainObject(patch)) throw new BookingError(400, 'request body must be a JSON object');
+      const unknown = Object.keys(patch).find((key) => !SERIES_PATCHABLE_FIELDS.includes(key));
+      if (unknown !== undefined) throw new BookingError(400, `unknown field: ${unknown}`);
+      if (!SERIES_PATCHABLE_FIELDS.some((field) => field in patch)) {
+        throw new BookingError(400, 'at least one of room, title is required');
+      }
+      const values = {};
+      if ('room' in patch) values.room = parseText(patch.room, 'room');
+      if ('title' in patch) values.title = parseText(patch.title, 'title');
+
+      const members = [...bookings.values()].filter((booking) => booking.seriesId === seriesId);
+      if (members.length === 0) throw new BookingError(404, 'series not found');
+      const alreadyCancelled = members.filter((booking) => booking.status === 'cancelled').length;
+      const confirmed = members.filter((booking) => booking.status === 'confirmed');
+      const targets = confirmed
+        .filter((booking) => from === undefined || booking.end > from)
+        .sort(compareBookings);
+      const nexts = targets.map((booking) => ({ ...booking, ...values }));
+      const changedIndexes = targets
+        .map((booking, index) => index)
+        .filter((index) => SERIES_PATCHABLE_FIELDS.some((field) => nexts[index][field] !== targets[index][field]));
+      const result = {
+        total: members.length,
+        updated: changedIndexes.length,
+        unchanged: targets.length - changedIndexes.length,
+        alreadyCancelled,
+        kept: confirmed.length - targets.length,
+      };
+      if (changedIndexes.length === 0) return { ...result, bookings: [] };
+
+      if (changedIndexes.some((index) => nexts[index].room !== targets[index].room)) {
+        const targetIds = new Set(targets.map((booking) => booking.id));
+        const conflicts = [];
+        nexts.forEach((next, index) => {
+          const collides =
+            hasConflict(next, targetIds) ||
+            nexts.some((other, otherIndex) => otherIndex !== index && roomKey(other.room) === roomKey(next.room) && overlaps(next, other));
+          if (collides) {
+            conflicts.push({
+              id: next.id,
+              occurrence: index + 1,
+              start: new Date(next.start).toISOString(),
+              end: new Date(next.end).toISOString(),
+            });
+          }
+        });
+        if (conflicts.length > 0) {
+          throw new BookingError(409, 'the room is already booked at that time', { conflicts });
+        }
+      }
+
+      const keysBefore = new Map(idempotencyKeys);
+      for (const index of changedIndexes) bookings.set(targets[index].id, nexts[index]);
+      pruneKeys(now());
+      persist(() => {
+        for (const index of changedIndexes) bookings.set(targets[index].id, targets[index]);
+        putBackKeys(keysBefore);
+      });
+      return { ...result, bookings: changedIndexes.map((index) => ({ ...nexts[index] })) };
     },
 
     // Deletes old bookings for good. `input` is the request body: `before` (required, an ISO 8601 time

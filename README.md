@@ -125,3 +125,5 @@ SOAK_PERSIST=1 npm run test:soak   # the same, with a DATA_FILE and restarts
 
 - [docs/booking.md](docs/booking.md): API reference (every endpoint with example answers, validation rules, errors, configuration).
 - [AGENTS.md](AGENTS.md): layout, commands, behaviour rules and conventions for contributors and coding agents.
+
+회의는 매주 월요일에 합니다.

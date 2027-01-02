@@ -65,5 +65,7 @@ export function ifMatchAllows(condition, etag) {
 // both sides, so `W/"..."` matches the strong ETag with the same value. A match means `304 Not Modified`.
 export function ifNoneMatchMatches(condition, etag) {
   if (condition.any) return true;
-  return condition.tags.some((tag) => tag.replace(/^W\//, '') === etag);
+  const strong = (tag) => tag.replace(/^W\//, '');
+  const current = strong(etag);
+  return condition.tags.some((tag) => strong(tag) === current);
 }

@@ -573,6 +573,10 @@ test('ifNoneMatchMatches: * matches, the comparison is weak (W/ ignored on the t
   assert.equal(ifNoneMatchMatches({ tags: ['"other"'] }, etag), false);
   assert.equal(ifNoneMatchMatches({ tags: ['W/"other"'] }, etag), false);
   assert.equal(ifNoneMatchMatches({ tags: ['""'] }, etag), false);
+  // a weak `etag` argument is compared without its W/ prefix too, on both sides
+  assert.equal(ifNoneMatchMatches({ tags: [etag] }, `W/${etag}`), true);
+  assert.equal(ifNoneMatchMatches({ tags: [`W/${etag}`] }, `W/${etag}`), true);
+  assert.equal(ifNoneMatchMatches({ tags: ['"other"'] }, `W/${etag}`), false);
 });
 
 test('parseIfMatch reads If-None-Match lines with the same strict grammar', () => {

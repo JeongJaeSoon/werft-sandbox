@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
-import { etagOf, ifMatchAllows, ifNoneMatchMatches, parseIfMatch } from './etag.js';
+import { etagOf, etagOfIcs, ifMatchAllows, ifNoneMatchMatches, parseIfMatch } from './etag.js';
 import { bookingsToIcs } from './ics.js';
 import { confirmationMail, seriesConfirmationMail } from './mail.js';
 import { expandRecurrence } from './recurrence.js';
@@ -203,6 +203,8 @@ const ICS_HEADERS = {
 // The answers that describe one booking carry its ETag (see `etag.js`).
 const withEtag = (booking) => ({ ...JSON_HEADERS, etag: etagOf(booking) });
 const ICS_ITEM_HEADERS = { ...ICS_HEADERS, 'content-disposition': 'attachment; filename="booking.ics"' };
+// A 304 keeps the validator and the two no-store/nosniff headers, and has no body and no Content-Type.
+const notModified = (etag) => ({ etag, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
 
 export function createApp({
   store = createStore(),
@@ -322,14 +324,21 @@ export function createApp({
       // one booking; the check comes after decoding and before the generic /bookings/:id handling below.
       const segment = decodeSegment(match[1]);
       const isIcs = segment.length > '.ics'.length && segment.endsWith('.ics');
-      if (request.method === 'GET' && isIcs) {
+      // GET and HEAD of the calendar file of one booking. HEAD answers the same; the body is left out when the
+      // answer is written (see the end of createServer). Like the JSON form below, If-None-Match is read before
+      // the lookup and compared with the ETag of the rendered text, which is a different value from etagOf.
+      if (isIcs && (request.method === 'GET' || request.method === 'HEAD')) {
+        const condition = readTagCondition(request, 'if-none-match', 'If-None-Match must be * or a list of entity-tags');
         const booking = store.get(segment.slice(0, -'.ics'.length));
         if (!booking) throw new BookingError(404, 'booking not found');
-        return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
+        const ics = bookingsToIcs([booking]);
+        const etag = etagOfIcs(ics);
+        if (condition && ifNoneMatchMatches(condition, etag)) return [304, '', notModified(etag)];
+        return [200, ics, { ...ICS_ITEM_HEADERS, etag }];
       }
       // HEAD answers exactly like GET for a booking id: the same checks and headers. The body is left out when
-      // the answer is written (see the end of createServer). HEAD of a ".ics" segment is not supported: 404.
-      if (request.method === 'GET' || (request.method === 'HEAD' && !isIcs)) {
+      // the answer is written (see the end of createServer).
+      if (request.method === 'GET' || request.method === 'HEAD') {
         // If-None-Match is read (and a malformed one refused) before the lookup, like If-Match above. It is
         // evaluated here only: the other GET and HEAD answers ignore it.
         const condition = readTagCondition(request, 'if-none-match', 'If-None-Match must be * or a list of entity-tags');
@@ -337,10 +346,7 @@ export function createApp({
         if (!booking) throw new BookingError(404, 'booking not found');
         const json = toJson(booking);
         const etag = etagOf(json);
-        if (condition && ifNoneMatchMatches(condition, etag)) {
-          // 304 has no body and no Content-Type; it keeps the ETag and the two no-store/nosniff headers.
-          return [304, '', { etag, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }];
-        }
+        if (condition && ifNoneMatchMatches(condition, etag)) return [304, '', notModified(etag)];
         return [200, json, { ...JSON_HEADERS, etag }];
       }
       // If-Match is checked for PATCH and DELETE only. A malformed header is a 400 before the body is read;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { connect } from 'node:net';
@@ -299,7 +300,8 @@ test('errors and the other endpoints have no ETag', async () => {
     const conflict = await json(base, 'POST', '/bookings', slot());
     assert.equal(conflict.status, 409);
     assert.equal(conflict.headers.get('etag'), null);
-    for (const url of ['/bookings', '/bookings.csv', '/bookings.ics', `/bookings/${booking.id}.ics`, '/rooms']) {
+    // the calendar file of one booking has its own ETag (see the .ics tests below), the other lists do not
+    for (const url of ['/bookings', '/bookings.csv', '/bookings.ics', '/rooms']) {
       assert.equal((await json(base, 'GET', url)).headers.get('etag'), null, url);
     }
     const recurring = await json(base, 'POST', '/bookings/recurring', series({ room: 'R' }));
@@ -744,7 +746,6 @@ test('If-None-Match is not evaluated on the lists, the exports or the other GET 
     assert.equal(JSON.parse(list.body)[0].id, booking.id);
     assert.equal((await raw(port, 'GET', '/bookings.csv', lines)).status, 200);
     assert.equal((await raw(port, 'GET', '/bookings.ics', lines)).status, 200);
-    assert.equal((await raw(port, 'GET', `/bookings/${booking.id}.ics`, lines)).status, 200, 'the calendar file of one booking');
     assert.equal((await raw(port, 'GET', '/rooms', lines)).status, 200);
     // a malformed If-None-Match on a list is ignored too (the list has no ETag condition)
     assert.equal((await raw(port, 'GET', '/bookings', ['If-None-Match: a'])).status, 200);
@@ -1042,17 +1043,17 @@ test('HEAD /bookings/:id for an unknown id is 404 with an empty body, and a malf
   });
 });
 
-test('HEAD is only for GET /bookings/:id: other paths and the calendar file of one booking stay 404', async () => {
+test('HEAD is only for GET /bookings/:id and GET /bookings/:id.ics: other paths stay 404', async () => {
   await withApp(createStore(), async ({ base }) => {
     const created = await json(base, 'POST', '/bookings', slot());
     const { booking } = await created.json();
-    for (const target of ['/bookings', '/bookings.csv', '/bookings.ics', '/rooms', `/bookings/${booking.id}.ics`, '/bookings/series/x']) {
+    for (const target of ['/bookings', '/bookings.csv', '/bookings.ics', '/rooms', '/bookings/series/x']) {
       const response = await json(base, 'HEAD', target);
       assert.equal(response.status, 404, target);
       assert.equal(await response.text(), '', target);
     }
-    // the same endpoints are unchanged for GET
-    assert.equal((await json(base, 'GET', `/bookings/${booking.id}.ics`)).status, 200);
+    // the calendar file of one booking answers HEAD like GET (see the .ics tests below)
+    assert.equal((await json(base, 'HEAD', `/bookings/${booking.id}.ics`)).status, 200);
   });
 });
 
@@ -1082,15 +1083,192 @@ test('HEAD /bookings/:id on a cancelled booking: 200 with its ETag and length, a
   });
 });
 
-test('HEAD /bookings/:id%2Eics (a percent-encoded .ics segment) is 404 with an empty body', async () => {
+// ---- The calendar file of one booking: GET and HEAD /bookings/:id.ics ------------------
+
+// The ETag the calendar file must have: the first 16 bytes of the SHA-256 of its UTF-8 text, in base64url.
+const icsEtagOf = (text) => `"${createHash('sha256').update(text, 'utf8').digest().subarray(0, 16).toString('base64url')}"`;
+const ICS_TYPE = 'text/calendar; charset=utf-8';
+const ICS_DISPOSITION = 'attachment; filename="booking.ics"';
+
+test('the calendar file of one booking has its own strong ETag: the hash of its text, never the JSON ETag', async () => {
   await withApp(createStore(), async ({ base, port }) => {
     const created = await json(base, 'POST', '/bookings', slot());
     const { booking } = await created.json();
-    const response = await json(base, 'HEAD', `/bookings/${booking.id}%2Eics`);
-    assert.equal(response.status, 404);
-    assert.equal(await response.text(), '');
-    const rawAnswer = await raw(port, 'HEAD', `/bookings/${booking.id}%2Eics`, []);
-    assert.equal(rawAnswer.status, 404);
-    assert.equal(rawAnswer.body, '');
+    const jsonEtag = etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`));
+    const got = await raw(port, 'GET', `/bookings/${booking.id}.ics`, []);
+    assert.equal(got.status, 200);
+    const icsEtag = got.headers.get('etag');
+    assert.equal(icsEtag, icsEtagOf(got.body));
+    assert.match(icsEtag, /^"[A-Za-z0-9_-]{22}"$/, 'a strong tag: no W/ prefix');
+    assert.notEqual(icsEtag, jsonEtag);
+    assert.equal(got.headers.get('content-type'), ICS_TYPE);
+    assert.equal(got.headers.get('content-disposition'), ICS_DISPOSITION);
+    assert.equal(got.headers.get('cache-control'), 'no-store');
+    assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  });
+});
+
+test('GET and HEAD of the calendar file answer 200; HEAD has no body and the Content-Length of the GET body', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    // Korean text makes the length in bytes differ from the length in characters.
+    const created = await json(base, 'POST', '/bookings', slot({ title: '스터디 모임 ✓', room: '회의실 A' }));
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}.ics`;
+    // GET is read with fetch: its body is chunked, and fetch decodes multi-byte text correctly.
+    const got = await json(base, 'GET', target);
+    const text = await got.text();
+    const head = await raw(port, 'HEAD', target, []);
+    assert.equal(got.status, 200);
+    assert.equal(head.status, 200);
+    assert.equal(head.body, '');
+    assert.equal(head.headers.get('content-length'), String(Buffer.byteLength(text, 'utf8')));
+    assert.notEqual(Buffer.byteLength(text, 'utf8'), text.length, 'the body has multi-byte text');
+    assert.equal(got.headers.get('content-type'), ICS_TYPE);
+    assert.equal(head.headers.get('content-type'), ICS_TYPE);
+    assert.equal(got.headers.get('content-disposition'), ICS_DISPOSITION);
+    assert.equal(head.headers.get('content-disposition'), ICS_DISPOSITION);
+    assert.equal(got.headers.get('etag'), icsEtagOf(text));
+    assert.equal(head.headers.get('etag'), icsEtagOf(text));
+    assert.equal(got.headers.get('cache-control'), 'no-store');
+    assert.equal(head.headers.get('cache-control'), 'no-store');
+    assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(text, /SUMMARY:스터디 모임 ✓/);
+  });
+});
+
+test('If-None-Match on the calendar file: a strong, a weak or a * match is 304 with no body and no Content-Type', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}.ics`;
+    const icsEtag = etagOfResponse(await json(base, 'GET', target));
+    for (const value of [icsEtag, `W/${icsEtag}`, '*', `"other", ${icsEtag}`]) {
+      const response = await json(base, 'GET', target, undefined, { 'If-None-Match': value });
+      assert.equal(response.status, 304, value);
+      assert.equal(await response.text(), '', value);
+      assert.equal(response.headers.get('etag'), icsEtag, value);
+      assert.equal(response.headers.get('content-type'), null, value);
+      assert.equal(response.headers.get('content-disposition'), null, value);
+      assert.equal(response.headers.get('cache-control'), 'no-store', value);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff', value);
+    }
+    // the raw HEAD of a match: 304, empty body, no Content-Type or Content-Disposition
+    const head = await raw(port, 'HEAD', target, [`If-None-Match: ${icsEtag}`]);
+    assert.equal(head.status, 304);
+    assert.equal(head.body, '');
+    assert.equal(head.headers.get('etag'), icsEtag);
+    assert.equal(head.headers.has('content-type'), false);
+    assert.equal(head.headers.has('content-disposition'), false);
+    // the JSON ETag of the same booking is a different value, so it does not match the calendar file
+    const jsonEtag = etagOfResponse(await json(base, 'GET', `/bookings/${booking.id}`));
+    const miss = await json(base, 'GET', target, undefined, { 'If-None-Match': jsonEtag });
+    assert.equal(miss.status, 200);
+    assert.equal(miss.headers.get('etag'), icsEtag);
+    assert.equal(miss.headers.get('content-type'), ICS_TYPE);
+  });
+});
+
+test('the calendar file ETag follows PATCH and DELETE: an old one gives 200 with the new one; no change keeps it', async () => {
+  await withApp(createStore(), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}.ics`;
+    const first = etagOfResponse(await json(base, 'GET', target));
+    // a PATCH that changes nothing keeps the ETag
+    await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Reading group' });
+    assert.equal(etagOfResponse(await json(base, 'GET', target)), first);
+    // a PATCH that changes the title gives a new one; the old one no longer matches
+    await json(base, 'PATCH', `/bookings/${booking.id}`, { title: 'Second' });
+    const changed = await json(base, 'GET', target, undefined, { 'If-None-Match': first });
+    assert.equal(changed.status, 200);
+    const second = etagOfResponse(changed);
+    assert.notEqual(second, first);
+    assert.match(await changed.text(), /SUMMARY:Second/);
+    // DELETE changes the STATUS line, so the ETag changes again
+    await json(base, 'DELETE', `/bookings/${booking.id}`);
+    const cancelled = await json(base, 'GET', target, undefined, { 'If-None-Match': second });
+    assert.equal(cancelled.status, 200);
+    assert.notEqual(etagOfResponse(cancelled), second);
+    assert.match(await cancelled.text(), /STATUS:CANCELLED/);
+  });
+});
+
+test('the calendar file ETag of one booking does not change with a restart', async () => {
+  const file = freshFile();
+  let etag;
+  let id;
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const created = await json(base, 'POST', '/bookings', slot({ title: 'Kept' }));
+    id = (await created.json()).booking.id;
+    etag = etagOfResponse(await json(base, 'GET', `/bookings/${id}.ics`));
+  });
+  await withApp(createStore({ dataFile: file }), async ({ base }) => {
+    const again = await json(base, 'GET', `/bookings/${id}.ics`);
+    assert.equal(etagOfResponse(again), etag);
+    assert.equal((await json(base, 'GET', `/bookings/${id}.ics`, undefined, { 'If-None-Match': etag })).status, 304);
+  });
+});
+
+test('HEAD and If-None-Match on the calendar file of a cancelled booking: 200 with its ETag, then 304', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const target = `/bookings/${booking.id}.ics`;
+    await json(base, 'DELETE', `/bookings/${booking.id}`);
+    const getText = await (await json(base, 'GET', target)).text();
+    const head = await raw(port, 'HEAD', target, []);
+    assert.equal(head.status, 200);
+    assert.equal(head.body, '');
+    assert.equal(head.headers.get('content-length'), String(Buffer.byteLength(getText, 'utf8')));
+    assert.equal(head.headers.get('etag'), icsEtagOf(getText));
+    for (const value of [icsEtagOf(getText), '*']) {
+      const response = await json(base, 'HEAD', target, undefined, { 'If-None-Match': value });
+      assert.equal(response.status, 304, value);
+      assert.equal(await response.text(), '', value);
+      assert.equal(response.headers.get('etag'), icsEtagOf(getText), value);
+    }
+  });
+});
+
+test('a malformed If-None-Match on the calendar file is 400 for GET and HEAD, also for an unknown id', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const bad = ['If-None-Match: not-quoted'];
+    const get = await raw(port, 'GET', `/bookings/${booking.id}.ics`, bad);
+    assert.equal(get.status, 400);
+    assert.deepEqual(JSON.parse(get.body), { error: 'If-None-Match must be * or a list of entity-tags' });
+    const head = await raw(port, 'HEAD', `/bookings/${booking.id}.ics`, bad);
+    assert.equal(head.status, 400);
+    assert.equal(head.body, '');
+    // the syntax is checked before the lookup: 400 for an unknown id too, while a valid header gives 404
+    const unknownBad = await raw(port, 'GET', '/bookings/no-such-id.ics', bad);
+    assert.equal(unknownBad.status, 400);
+    const unknownGood = await raw(port, 'GET', '/bookings/no-such-id.ics', ['If-None-Match: *']);
+    assert.equal(unknownGood.status, 404);
+    assert.deepEqual(JSON.parse(unknownGood.body), { error: 'booking not found' });
+    const unknownHead = await raw(port, 'HEAD', '/bookings/no-such-id.ics', []);
+    assert.equal(unknownHead.status, 404);
+    assert.equal(unknownHead.body, '');
+  });
+});
+
+test('HEAD of a percent-encoded .ics segment answers like its GET; a malformed escape is 400 for both', async () => {
+  await withApp(createStore(), async ({ base, port }) => {
+    const created = await json(base, 'POST', '/bookings', slot());
+    const { booking } = await created.json();
+    const getPlain = await raw(port, 'GET', `/bookings/${booking.id}.ics`, []);
+    const headEncoded = await raw(port, 'HEAD', `/bookings/${booking.id}%2Eics`, []);
+    assert.equal(headEncoded.status, 200);
+    assert.equal(headEncoded.body, '');
+    assert.equal(headEncoded.headers.get('etag'), getPlain.headers.get('etag'));
+    assert.equal(headEncoded.headers.get('content-length'), String(Buffer.byteLength(getPlain.body, 'utf8')));
+    const badGet = await json(base, 'GET', '/bookings/%E0%A4%A.ics');
+    assert.equal(badGet.status, 400);
+    assert.deepEqual(await badGet.json(), { error: 'invalid request URL' });
+    const badHead = await raw(port, 'HEAD', '/bookings/%E0%A4%A.ics', []);
+    assert.equal(badHead.status, 400);
+    assert.equal(badHead.body, '');
   });
 });

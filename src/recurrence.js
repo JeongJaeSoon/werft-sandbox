@@ -2,7 +2,26 @@ import { overlaps } from './overlap.js';
 import { BookingError } from './store.js';
 
 const DAY = 86_400_000;
+// `monthly` is not a fixed number of days, see `occurrenceDate`.
 export const STEP_DAYS = { daily: 1, weekly: 7 };
+
+// The date part of a wall time (UTC midnight of its local date), and the time of day left over.
+function dateOf(wall) {
+  const date = new Date(wall);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+// Start date (UTC midnight of a local date) of occurrence `index` (counted from 0). Monthly keeps the day
+// of the month of the first occurrence and moves to the last day of a shorter month, so a series that
+// starts on 31 January has 28 February (29 in a leap year), then 31 March, then 30 April. Every step is
+// counted from the first occurrence, never from the one before, so the day does not drift.
+function occurrenceDate(anchor, frequency, index) {
+  if (frequency !== 'monthly') return anchor + index * STEP_DAYS[frequency] * DAY;
+  const year = new Date(anchor).getUTCFullYear();
+  const month = new Date(anchor).getUTCMonth() + index;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return Date.UTC(year, month, Math.min(new Date(anchor).getUTCDate(), lastDay));
+}
 
 // Recurrence needs the local date of a time, and `Intl` is only reliable for years with four digits.
 const MIN_TIME = Date.UTC(1000, 0, 1);
@@ -47,9 +66,11 @@ function createClock(timeZone) {
 }
 
 // Expands the first occurrence (`start`, `end`, epoch milliseconds) into `count` occurrences, one per
-// day or week. Every later occurrence keeps the local date step and the local time of day of both `start`
-// and `end` in `timeZone`, so "19:00" stays 19:00 across a daylight saving change and a booking that
-// crosses midnight keeps crossing it. The real length of an occurrence can differ by the size of a
+// day, week or month. Every later occurrence keeps the local time of day of both `start` and `end` in
+// `timeZone`, so "19:00" stays 19:00 across a daylight saving change and a booking that crosses midnight
+// keeps crossing it. The end keeps the number of local days between `start` and `end` as well, counted
+// from the start date of the occurrence: a booking from 23:00 on 31 January to 01:00 on 1 February becomes
+// 23:00 on 28 February to 01:00 on 1 March. The real length of an occurrence can differ by the size of a
 // daylight saving change. The first occurrence is returned as given. Throws BookingError 400 when an
 // occurrence does not exist, is out of range or overlaps another one. Occurrences are numbered from 1.
 export function expandRecurrence({ start, end, frequency, count, timeZone }) {
@@ -59,11 +80,21 @@ export function expandRecurrence({ start, end, frequency, count, timeZone }) {
       throw new BookingError(400, 'a recurring booking must start and end between the years 1000 and 9999');
     }
     const clock = createClock(timeZone);
-    const step = STEP_DAYS[frequency] * DAY;
     const startWall = clock.wallOf(start);
     const endWall = clock.wallOf(end);
+    const startDate = dateOf(startWall);
+    const startTime = startWall - startDate;
+    const spanDays = dateOf(endWall) - startDate;
+    const endTime = endWall - dateOf(endWall);
     for (let index = 1; index < count; index += 1) {
-      const next = { start: clock.instantOf(startWall + index * step), end: clock.instantOf(endWall + index * step) };
+      const date = occurrenceDate(startDate, frequency, index);
+      if (date < MIN_TIME || date >= MAX_TIME) {
+        throw new BookingError(400, `occurrence ${index + 1} is out of range`);
+      }
+      const next = {
+        start: clock.instantOf(date + startTime),
+        end: clock.instantOf(date + spanDays + endTime),
+      };
       for (const field of ['start', 'end']) {
         if (next[field] === undefined) {
           throw new BookingError(

@@ -135,10 +135,10 @@ test('count and frequency are required', () =>
     const { frequency, ...withoutFrequency } = series();
     for (const [body, message] of [
       [withoutCount, 'count must be an integer from 1 to 52'],
-      [withoutFrequency, 'frequency must be one of: daily, weekly'],
-      [series({ frequency: 'monthly' }), 'frequency must be one of: daily, weekly'],
-      [series({ frequency: 'Weekly' }), 'frequency must be one of: daily, weekly'],
-      [series({ frequency: 7 }), 'frequency must be one of: daily, weekly'],
+      [withoutFrequency, 'frequency must be one of: daily, weekly, monthly'],
+      [series({ frequency: 'yearly' }), 'frequency must be one of: daily, weekly, monthly'],
+      [series({ frequency: 'Weekly' }), 'frequency must be one of: daily, weekly, monthly'],
+      [series({ frequency: 7 }), 'frequency must be one of: daily, weekly, monthly'],
     ]) {
       const response = await recurring(base, body);
       assert.equal(response.status, 400);
@@ -156,6 +156,162 @@ test('daily works like weekly with a one day step', () =>
       '2027-03-26T10:00:00.000Z',
     ]);
   }));
+
+test('monthly keeps the day of the month and uses the last day of a shorter month', () =>
+  withApp({}, async ({ base }) => {
+    const response = await recurring(base, series({
+      frequency: 'monthly',
+      start: '2027-01-31T19:00:00+09:00',
+      end: '2027-01-31T21:00:00+09:00',
+      count: 4,
+    }));
+    assert.equal(response.status, 201);
+    const body = await response.json();
+    assert.deepEqual(body.bookings.map((booking) => [booking.start, booking.end]), [
+      ['2027-01-31T10:00:00.000Z', '2027-01-31T12:00:00.000Z'],
+      ['2027-02-28T10:00:00.000Z', '2027-02-28T12:00:00.000Z'],
+      ['2027-03-31T10:00:00.000Z', '2027-03-31T12:00:00.000Z'],
+      ['2027-04-30T10:00:00.000Z', '2027-04-30T12:00:00.000Z'],
+    ]);
+    assert.deepEqual(body.mail, {
+      from: 'meetups@example.com',
+      subject: '[Study meetup] Reading group: 4 sessions from 2027-01-31 to 2027-04-30 confirmed',
+      text: 'Room A (Asia/Seoul)\n1. 2027-01-31 19:00-21:00\n2. 2027-02-28 19:00-21:00\n' +
+        '3. 2027-03-31 19:00-21:00\n4. 2027-04-30 19:00-21:00',
+    });
+  }));
+
+test('monthly from 29 February: 28 February in 2029 and back to the 29th in March', () =>
+  withApp({}, async ({ base }) => {
+    const body = await (await recurring(base, series({
+      frequency: 'monthly',
+      start: '2028-02-29T19:00:00+09:00',
+      end: '2028-02-29T21:00:00+09:00',
+      count: 14,
+    }))).json();
+    assert.equal(body.bookings.length, 14);
+    assert.equal(body.bookings[0].start, '2028-02-29T10:00:00.000Z');
+    assert.equal(body.bookings[12].start, '2029-02-28T10:00:00.000Z');
+    assert.equal(body.bookings[13].start, '2029-03-29T10:00:00.000Z');
+  }));
+
+test('monthly across a month boundary: 23:00 to 01:00 keeps crossing midnight on the clamped day', () =>
+  withApp({}, async ({ base }) => {
+    const body = await (await recurring(base, series({
+      frequency: 'monthly',
+      start: '2027-01-31T23:00:00+09:00',
+      end: '2027-02-01T01:00:00+09:00',
+      count: 2,
+    }))).json();
+    assert.deepEqual(body.bookings.map((booking) => [booking.start, booking.end]), [
+      ['2027-01-31T14:00:00.000Z', '2027-01-31T16:00:00.000Z'],
+      ['2027-02-28T14:00:00.000Z', '2027-02-28T16:00:00.000Z'],
+    ]);
+    assert.equal(body.mail.text.split('\n')[2], '2. 2027-02-28 23:00-2027-03-01 01:00');
+  }));
+
+test('monthly with a clamped day in a daylight saving gap is a 400 that names the occurrence, and stores nothing', () =>
+  withApp({ timeZone: 'Africa/Cairo' }, async ({ base }) => {
+    // Cairo skips 00:00 to 00:59 on 2027-04-30, the clamped day of the fourth occurrence.
+    const response = await recurring(base, series({
+      frequency: 'monthly',
+      start: '2027-01-31T00:30:00+02:00',
+      end: '2027-01-31T01:30:00+02:00',
+      count: 4,
+    }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), {
+      error: 'the start of occurrence 4 does not exist in Africa/Cairo (daylight saving time gap)',
+    });
+    assert.deepEqual(await listAll(base), []);
+  }));
+
+test('monthly with a clamped day that happens twice uses the earlier instant (Europe/Berlin, 31 October)', () =>
+  withApp({ timeZone: 'Europe/Berlin' }, async ({ base }) => {
+    const body = await (await recurring(base, series({
+      frequency: 'monthly',
+      start: '2027-08-31T02:30:00+02:00',
+      end: '2027-08-31T03:30:00+02:00',
+      count: 3,
+    }))).json();
+    assert.deepEqual(body.bookings.map((booking) => [booking.start, booking.end]), [
+      ['2027-08-31T00:30:00.000Z', '2027-08-31T01:30:00.000Z'],
+      ['2027-09-30T00:30:00.000Z', '2027-09-30T01:30:00.000Z'],
+      ['2027-10-31T00:30:00.000Z', '2027-10-31T02:30:00.000Z'],
+    ]);
+  }));
+
+test('monthly occurrences that overlap after clamping are a 400 and nothing is stored', () =>
+  withApp({}, async ({ base }) => {
+    // 29 days long: the second occurrence starts on 28 February, before the first one ends on 1 March.
+    const response = await recurring(base, series({
+      frequency: 'monthly',
+      start: '2027-01-31T10:00:00+09:00',
+      end: '2027-03-01T10:00:00+09:00',
+      count: 2,
+    }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'occurrence 2 overlaps occurrence 1' });
+    assert.deepEqual(await listAll(base), []);
+  }));
+
+test('a monthly series is one Idempotency-Key request: replay is the first answer, other frequencies are a 409', () =>
+  withApp({}, async ({ base }) => {
+    const monthly = series({
+      frequency: 'monthly',
+      start: '2027-01-31T19:00:00+09:00',
+      end: '2027-01-31T21:00:00+09:00',
+      count: 3,
+    });
+    const first = await (await recurring(base, monthly, 'monthly-key')).json();
+    const replay = await recurring(base, monthly, 'monthly-key');
+    assert.equal(replay.status, 201);
+    assert.deepEqual(await replay.json(), first);
+    assert.equal((await listAll(base)).length, 3);
+
+    for (const body of [
+      { ...monthly, frequency: 'weekly' },
+      { ...monthly, frequency: 'daily' },
+      { ...monthly, count: 4 },
+    ]) {
+      const response = await recurring(base, body, 'monthly-key');
+      assert.equal(response.status, 409);
+      assert.deepEqual(await response.json(), { error: 'Idempotency-Key was already used with a different request.' });
+    }
+    // The same key cannot be used on POST /bookings either.
+    const single = await postJson(base, '/bookings', { room: 'A', title: 'Reading group', start: monthly.start, end: monthly.end }, 'monthly-key');
+    assert.equal(single.status, 409);
+    assert.equal((await listAll(base)).length, 3);
+  }));
+
+test('a monthly series and its key survive a restart, and the replay is the same answer', async () => {
+  const file = freshFile();
+  const monthly = series({
+    frequency: 'monthly',
+    start: '2027-01-31T19:00:00+09:00',
+    end: '2027-01-31T21:00:00+09:00',
+    count: 3,
+  });
+  let created;
+  await withApp({ store: createStore({ dataFile: file }) }, async ({ base }) => {
+    created = await (await recurring(base, monthly, 'monthly-restart')).json();
+  });
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(data.version, 1);
+  assert.equal(data.idempotencyKeys[0].fingerprint.frequency, 'monthly');
+  assert.deepEqual(data.bookings.map((booking) => booking.start), [
+    Date.parse('2027-01-31T10:00:00Z'),
+    Date.parse('2027-02-28T10:00:00Z'),
+    Date.parse('2027-03-31T10:00:00Z'),
+  ]);
+
+  await withApp({ store: createStore({ dataFile: file }) }, async ({ base }) => {
+    const replay = await recurring(base, monthly, 'monthly-restart');
+    assert.equal(replay.status, 201);
+    assert.deepEqual(await replay.json(), created);
+    assert.equal((await listAll(base)).length, 3);
+  });
+});
 
 test('refuses unknown fields, bodies that are not objects and invalid values, and stores nothing', () =>
   withApp({}, async ({ base }) => {
@@ -538,7 +694,7 @@ test('a key record of a recurring request is restored, and anything that does no
     [{ response: { seriesId: 's', bookings: [{ id: 'one' }, { id: 'nope' }], mail: {} } }, /invalid response/],
     [{ response: { seriesId: 's', bookings: 'one', mail: {} } }, /invalid response/],
     [{ response: { booking: { id: 'one' } } }, /invalid response/], // a single answer with a recurring fingerprint
-    [{ fingerprint: { room: 'A', title: 'Reading group', start: 1000, end: 2000, frequency: 'monthly', count: 2 } }, /invalid fingerprint/],
+    [{ fingerprint: { room: 'A', title: 'Reading group', start: 1000, end: 2000, frequency: 'yearly', count: 2 } }, /invalid fingerprint/],
     [{ fingerprint: { room: 'A', title: 'Reading group', start: 1000, end: 2000, frequency: 'weekly', count: 53 } }, /invalid fingerprint/],
     [{ fingerprint: { room: 'A', title: 'Reading group', start: 1000, end: 2000, frequency: 'weekly', count: 1.5 } }, /invalid fingerprint/],
     [{ fingerprint: { room: 'A', title: 'Reading group', start: 1000, end: 2000, frequency: 'weekly' } }, /invalid fingerprint/],

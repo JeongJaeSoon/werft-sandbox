@@ -206,3 +206,83 @@ test('the summary mail uses local dates in the given time zone and never holds a
   assert.equal(mail.text.split('\n')[0], 'Room R 1 (Asia/Seoul)');
   assert.equal(mail.text.split('\n')[1], '1. 2027-03-25 05:00-06:00');
 });
+
+test('monthly keeps the day of the month and uses the last day of a shorter month (never drifts)', () => {
+  // 31 January, then 28 February (not leap), 31 March, 30 April.
+  assert.deepEqual(expand('2027-01-31T19:00:00+09:00', '2027-01-31T21:00:00+09:00', 'monthly', 4, 'Asia/Seoul'), [
+    ['2027-01-31T10:00:00.000Z', '2027-01-31T12:00:00.000Z'],
+    ['2027-02-28T10:00:00.000Z', '2027-02-28T12:00:00.000Z'],
+    ['2027-03-31T10:00:00.000Z', '2027-03-31T12:00:00.000Z'],
+    ['2027-04-30T10:00:00.000Z', '2027-04-30T12:00:00.000Z'],
+  ]);
+});
+
+test('monthly uses 29 February in a leap year and 28 February again a year later', () => {
+  assert.deepEqual(expand('2028-01-31T19:00:00+09:00', '2028-01-31T21:00:00+09:00', 'monthly', 2, 'Asia/Seoul'), [
+    ['2028-01-31T10:00:00.000Z', '2028-01-31T12:00:00.000Z'],
+    ['2028-02-29T10:00:00.000Z', '2028-02-29T12:00:00.000Z'],
+  ]);
+  // A series that starts on 29 February: 28 February in 2029, back to the 29th in March.
+  const result = expand('2028-02-29T19:00:00+09:00', '2028-02-29T21:00:00+09:00', 'monthly', 14, 'Asia/Seoul');
+  assert.equal(result.length, 14);
+  assert.equal(result[12][0], '2029-02-28T10:00:00.000Z');
+  assert.equal(result[13][0], '2029-03-29T10:00:00.000Z');
+});
+
+test('monthly with a midnight crossing: the end moves with the start date, as the same number of days later', () => {
+  // 23:00 on 30 January to 01:00 on 31 January (Seoul), so the end is the day after the start.
+  assert.deepEqual(expand('2027-01-30T23:00:00+09:00', '2027-01-31T01:00:00+09:00', 'monthly', 3, 'Asia/Seoul'), [
+    ['2027-01-30T14:00:00.000Z', '2027-01-30T16:00:00.000Z'],
+    ['2027-02-28T14:00:00.000Z', '2027-02-28T16:00:00.000Z'], // 28 February 23:00 to 1 March 01:00
+    ['2027-03-30T14:00:00.000Z', '2027-03-30T16:00:00.000Z'],
+  ]);
+  // 23:00 on 31 January to 01:00 on 1 February: the second one is 28 February to 1 March.
+  assert.deepEqual(expand('2027-01-31T23:00:00+09:00', '2027-02-01T01:00:00+09:00', 'monthly', 2, 'Asia/Seoul'), [
+    ['2027-01-31T14:00:00.000Z', '2027-01-31T16:00:00.000Z'],
+    ['2027-02-28T14:00:00.000Z', '2027-02-28T16:00:00.000Z'],
+  ]);
+  // In a leap year the second one is 29 February to 1 March.
+  assert.deepEqual(expand('2028-01-31T23:00:00+09:00', '2028-02-01T01:00:00+09:00', 'monthly', 2, 'Asia/Seoul')[1], [
+    '2028-02-29T14:00:00.000Z',
+    '2028-02-29T16:00:00.000Z', // 1 March 01:00 in Seoul
+  ]);
+});
+
+test('monthly: a clamped day that does not exist in the time zone is refused with the occurrence number', () => {
+  // Africa/Cairo skips 00:00 to 00:59 on 2027-04-30. The series from 31 January reaches 30 April.
+  assert.throws(
+    () => expand('2027-01-31T00:30:00+02:00', '2027-01-31T01:30:00+02:00', 'monthly', 4, 'Africa/Cairo'),
+    (error) => error.status === 400 &&
+      error.message === 'the start of occurrence 4 does not exist in Africa/Cairo (daylight saving time gap)',
+  );
+  // The same series of three does not reach that day.
+  assert.equal(expand('2027-01-31T00:30:00+02:00', '2027-01-31T01:30:00+02:00', 'monthly', 3, 'Africa/Cairo').length, 3);
+});
+
+test('monthly: a clamped day that happens twice uses the earlier instant (Europe/Berlin, 31 October)', () => {
+  // 31 August, 30 September (clamped), 31 October: 02:30 happens twice on 2027-10-31 in Berlin.
+  assert.deepEqual(expand('2027-08-31T02:30:00+02:00', '2027-08-31T03:30:00+02:00', 'monthly', 3, 'Europe/Berlin'), [
+    ['2027-08-31T00:30:00.000Z', '2027-08-31T01:30:00.000Z'],
+    ['2027-09-30T00:30:00.000Z', '2027-09-30T01:30:00.000Z'],
+    ['2027-10-31T00:30:00.000Z', '2027-10-31T02:30:00.000Z'],
+  ]);
+});
+
+test('monthly: a booking whose clamped occurrence overlaps the first one is refused', () => {
+  // 31 January 10:00 to 1 March 10:00 is 29 days. The second occurrence starts on 28 February, inside it.
+  assert.throws(
+    () => expand('2027-01-31T10:00:00+09:00', '2027-03-01T10:00:00+09:00', 'monthly', 2, 'Asia/Seoul'),
+    (error) => error.status === 400 && error.message === 'occurrence 2 overlaps occurrence 1',
+  );
+  // A booking that ends on 28 February at 10:00 only touches the second occurrence, which is fine.
+  assert.equal(expand('2027-01-31T10:00:00+09:00', '2027-02-28T10:00:00+09:00', 'monthly', 2, 'Asia/Seoul').length, 2);
+});
+
+test('monthly: occurrences from 9999 on are refused as out of range', () => {
+  assert.throws(
+    () => expand('9997-12-31T10:00:00Z', '9997-12-31T11:00:00Z', 'monthly', 14, 'UTC'),
+    (error) => error.status === 400 && error.message === 'occurrence 14 is out of range',
+  );
+  // The last month before 9999 is 9998-12-31 (occurrence 13); the range ends before 9999-01-01.
+  assert.equal(expand('9997-12-31T10:00:00Z', '9997-12-31T11:00:00Z', 'monthly', 13, 'UTC').length, 13);
+});

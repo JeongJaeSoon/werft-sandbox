@@ -38,7 +38,7 @@ The parts of a path that name a booking or a series (`:id` in `/bookings/:id`, `
 - An encoded slash (`%2F`) stays inside its segment. `/bookings/a%2Fb` is one id, `a/b`, which is unknown (`404`); it never selects another route.
 - The `.ics` suffix is looked for after decoding, so `/bookings/$ID%2Eics` is the calendar file of `$ID`, like `/bookings/$ID.ics`. Only `GET` reads it.
 - A malformed escape (for example `%E0%A4%A`) is `400` with `{"error":"invalid request URL"}`, on every method.
-- The decoded `seriesId` is the one echoed in the answer of `DELETE /bookings/series/:seriesId`.
+- The decoded `seriesId` is the one echoed in the answer of `PATCH` and `DELETE /bookings/series/:seriesId`.
 
 | Method | Path | Result |
 | --- | --- | --- |
@@ -54,6 +54,7 @@ The parts of a path that name a booking or a series (`:id` in `/bookings/:id`, `
 | `GET` | `/bookings/:id.ics` | Downloads one booking as an iCalendar file, cancelled ones included (see [Calendar download](#calendar-download)). `404` if the id is unknown. |
 | `PATCH` | `/bookings/:id` | Changes `room`, `title`, `start` and/or `end` of a confirmed booking (see below). |
 | `DELETE` | `/bookings/:id` | Cancels a booking (see below). |
+| `PATCH` | `/bookings/series/:seriesId` | Changes `room` and/or `title` of the confirmed occurrences of a recurring series at once, all or none, optionally only those that end after `from` (see [Updating a series](#updating-a-series)). `404` if no booking has that `seriesId`, `409` if a new room collides. |
 | `DELETE` | `/bookings/series/:seriesId` | Cancels the confirmed occurrences of a recurring series at once, all or none, optionally only those that end after `from` (see [Cancelling a series](#cancelling-a-series)). `404` if no booking has that `seriesId`. |
 | `POST` | `/bookings/prune` | Deletes old bookings for good, or with `dryRun` only counts them (see [Pruning old bookings](#pruning-old-bookings)). `before` is required. |
 
@@ -154,7 +155,7 @@ curl -X POST http://127.0.0.1:3000/bookings/recurring \
 ```
 
   (The `...` only shortens this example; the real answer holds complete booking objects.) In the `text`, a session that ends on another local date shows that date too (`1. 2027-03-24 23:00-2027-03-25 01:00`).
-- **`seriesId`**: a UUID that all bookings of the request share. It appears in every answer that shows such a booking (`GET /bookings`, `GET /bookings/:id`, `PATCH`, `DELETE`) and is not in the CSV and calendar downloads. Bookings made with `POST /bookings` have no `seriesId`. Every occurrence is a normal booking: it can be read, changed with `PATCH` (for example moved to another time) and cancelled with `DELETE` on its own, and it keeps its `seriesId`. A whole series is read with `GET /bookings?seriesId=...` (see [Listing bookings](#listing-bookings)) and cancelled with `DELETE /bookings/series/:seriesId` (see [Cancelling a series](#cancelling-a-series)). There is no request that changes a whole series.
+- **`seriesId`**: a UUID that all bookings of the request share. It appears in every answer that shows such a booking (`GET /bookings`, `GET /bookings/:id`, `PATCH`, `DELETE`) and is not in the CSV and calendar downloads. Bookings made with `POST /bookings` have no `seriesId`. Every occurrence is a normal booking: it can be read, changed with `PATCH` (for example moved to another time) and cancelled with `DELETE` on its own, and it keeps its `seriesId`. A whole series is read with `GET /bookings?seriesId=...` (see [Listing bookings](#listing-bookings)) and cancelled with `DELETE /bookings/series/:seriesId` (see [Cancelling a series](#cancelling-a-series)). Its `room` and `title` can be changed for the whole series with `PATCH /bookings/series/:seriesId` (see [Updating a series](#updating-a-series)); times cannot, so move an occurrence with `PATCH /bookings/:id`.
 - **Routing**: the path `/bookings/recurring` is only routed for `POST`. Other methods give the usual `404` (`booking not found` for `GET`, `PATCH` and `DELETE`, because the path is then read as a booking id).
 
 ### Occurrences that overlap each other
@@ -202,7 +203,7 @@ Occurrences keep the **local wall-clock time** in the configured `TIMEZONE` (`As
 - **Same key, same request**: the retry gets the first `201` answer again, with the same `id`, the same booking and the same `mail`. No second booking is made. Unknown fields do not count as a difference. The request is compared by its trimmed `room` and `title` (case-sensitively, so `A` and `a` are different here) and by `start` and `end`.
 - **Same key, different request**: `409` with `{"error":"Idempotency-Key was already used with a different request."}`. Nothing is booked.
 - **Failed first call**: a call that answers `400`, `409` or `500` is not remembered, so the same key can be used again with a valid request.
-- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
+- **After a change**: a retry returns the first `201` answer exactly as it was created, even if the booking has been changed with `PATCH` or cancelled with `DELETE` (for a recurring request also when the whole series was cancelled with `DELETE /bookings/series/:seriesId`, which does not touch the stored answer, and neither does `PATCH /bookings/series/:seriesId`). No booking is created or changed. This answer is a snapshot from creation, so its `status` stays `confirmed` even after cancellation. The current state is read with `GET /bookings/:id`.
 - **Lifetime**: a key is remembered for 24 hours after its first `201`. After that, the same request is treated as a new booking, which normally gives `409` because the first booking still holds the room. At most 1,000 keys are kept, and together they may take at most 4 MiB (4 194 304 bytes). The size of a key is the UTF-8 size of its record as written to `DATA_FILE` (so Korean text and emoji count in bytes), and the answer of a recurring request (up to 52 bookings, about 16 KB) is part of it. When either limit is exceeded, the oldest keys are dropped first (first in, first out) until both hold, and the server logs it. Expired and excess keys are removed at the next saved change. A key whose record alone is larger than the byte limit (only possible with a small custom limit) does not fail the request: the booking is made and answered with `201`, but that key is not remembered, no older key is dropped for it, and a retry is treated as a new request (normally `409`, because the first booking holds the room). Stored answers are never shortened or changed, so the answer after `PATCH` or `DELETE` is still the first `201`. A booking that a live key record points at is not removed by [`POST /bookings/prune`](#pruning-old-bookings) either. The file format is unchanged (`version` `1`).
 - **Without the header**: `POST` works as before, so the same request sent twice gives `409`.
 - **Storage and scope**: keys are saved with the bookings, in `DATA_FILE` when it is set (see [Persistence](#persistence)), and kept in memory otherwise. Only one server process may use a file, as for the bookings. Only `POST /bookings` and `POST /bookings/recurring` read the header; other requests ignore it. The keys are not tied to a client, because the API has no authentication.
@@ -403,6 +404,44 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID
   "createdAt": "2027-01-01T04:32:56.562Z"
 }
 ```
+
+## Updating a series
+
+`PATCH /bookings/series/:seriesId` changes the `room` and/or the `title` of the confirmed occurrences of one [recurring series](#recurring-bookings) in one request, all or none. It is saved with a single write, so if saving fails nothing is changed and the answer is `500`. `:seriesId` is the `seriesId` of a `POST /bookings/recurring` answer, used exactly as given. Times cannot be changed this way: move one occurrence with `PATCH /bookings/:id`.
+
+```sh
+curl -X PATCH http://127.0.0.1:3000/bookings/series/$SERIES_ID -H 'Content-Type: application/json' \
+  -d '{"room":"Lab B","title":"Paper club"}'
+curl -X PATCH "http://127.0.0.1:3000/bookings/series/$SERIES_ID?from=2027-04-07T00:00:00Z" -d '{"room":"Lab B"}'
+```
+
+- **Body**: a JSON object with at least one of `room` and `title`, checked like on `POST` (trimmed, no control characters, at most 200 characters). Any other field, including `start`, `end`, `status` and `seriesId`, an empty object and a body that is not an object is `400` (`unknown field: start`, `at least one of room, title is required`, `request body must be a JSON object`).
+- **`from`** (optional query parameter): like `from` of `DELETE /bookings/series/:seriesId`. Only occurrences that **end after `from`** are changed (`end > from`), the same rule as the `from` filter of the list: a running occurrence is changed, one that ends exactly at `from` is kept. To change a series from one occurrence on, pass the `start` of that occurrence. The body and `from` are checked before the series is looked up, so a bad body or `from` is `400` even for an unknown series. Other query parameters are ignored.
+- **Cancelled occurrences** cannot be modified (unlike `PATCH /bookings/:id`, which answers `409`), so they are skipped and counted in `alreadyCancelled`. They keep their old `room` and `title`.
+- **Answer**: `200` with `seriesId`, the counts, `bookings` and `mail`. `bookings` holds only the occurrences that really changed, in the order of the list (`start`, `end`, creation time, `id`).
+
+```json
+{
+  "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1",
+  "total": 4,
+  "updated": 2,
+  "unchanged": 1,
+  "alreadyCancelled": 1,
+  "kept": 0,
+  "bookings": [ { "id": "...", "room": "Lab B", "title": "Paper club", "status": "confirmed", "seriesId": "6f1c1e0a-2a47-4b0e-9a54-55f0b7f3d2c1", "...": "..." } ],
+  "mail": { "from": "meetups@example.com", "subject": "[Study meetup] Paper club: 2 sessions from 2027-03-31 to 2027-04-07 confirmed", "text": "Room Lab B (Asia/Seoul)\n1. 2027-03-31 19:00-21:00\n2. 2027-04-07 19:00-21:00" }
+}
+```
+
+  `total` is the number of occurrences the series has now, and `total` is always `updated` + `unchanged` + `alreadyCancelled` + `kept`. `updated` counts occurrences whose `room` or `title` really changed (a change of letter case only counts, as on `PATCH /bookings/:id`), `unchanged` confirmed ones in range that already had the new values, `alreadyCancelled` cancelled ones (wherever they lie in time, as on `DELETE`) and `kept` confirmed ones left because of `from`. (The `...` only shortens this example.)
+- **Mail**: as on `PATCH /bookings/:id`, a real change renews the confirmation mail (still not sent). `mail` is one summary mail made like the one of `POST /bookings/recurring`, for the occurrences that changed, and `null` when `updated` is `0`. Its text says `confirmed`, like the mail of the single `PATCH`.
+- **Conflicts**: a changed `room` is checked like on `PATCH /bookings/:id` (rooms compared case-insensitively and ignoring leading and trailing spaces; half-open intervals; only confirmed bookings block a room). The occurrences being changed do not block each other's old place, but **the new room must be free for all of them**: every changed occurrence is checked against the confirmed bookings that are not part of this change (occurrences kept because of `from` included) and against the other occurrences of this change (for example two occurrences that were moved on their own into different rooms at the same time). If any collides, the answer is `409` `the room is already booked at that time` with `conflicts`, and **nothing is changed**, not even the `title`. `conflicts` lists every colliding occurrence as `{ "id", "occurrence", "start", "end" }`: `id` is the booking id of that occurrence of this series, `occurrence` its 1-based position among the occurrences in range, in the order of the list (so it can differ from the position in the whole series when `from` is used or occurrences were cancelled or pruned), and `start` and `end` are UTC ISO times. The ids of other bookings are never shown. A request that changes only `title` needs no conflict check.
+- **Nothing to change**: when no occurrence really changes (same values, every occurrence cancelled, or `from` leaves all of them alone), the answer is `200` with `updated` `0`, `bookings` `[]` and `mail` `null`, and nothing is changed or saved (not even expired Idempotency-Key records are dropped). Repeating a request is therefore safe.
+- **Unknown series**: `404` with `{"error":"series not found"}`, also for a series that lost all its occurrences to [pruning](#pruning-old-bookings). A booking `id` is not a `seriesId`.
+- **Rooms**: the changed occurrences belong to the new room in `GET /rooms` and `GET /availability` straight away. The name `GET /rooms` shows for a room is still that of its earliest-created booking, so an older booking of the new room can decide how it is spelled.
+- **Idempotency-Key**: the header is not read here. The stored answers of `POST /bookings/recurring` are not changed: a retry of the original request with the same key still returns the first `201` answer with the old `room` and `title`, and books nothing. Read the current state with `GET /bookings?seriesId=...&includeCancelled=true`.
+- **Routing**: `PATCH` and `DELETE` are routed on this path. Other methods, and a trailing slash or an extra segment, give the usual `404` (`not found`).
+- **Storage**: the `DATA_FILE` format does not change (version `1`); the occurrences keep their `seriesId` and `createdAt`.
 
 ## Cancelling a series
 

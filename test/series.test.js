@@ -305,18 +305,24 @@ test('an unknown series is 404; a bad from is 400 first, also for an unknown ser
     assert.equal((await ignored.json()).cancelled, 4);
   }));
 
-test('only DELETE is routed on /bookings/series/:seriesId, and it is not read as a booking id', () =>
+test('only DELETE and PATCH are routed on /bookings/series/:seriesId, and it is not read as a booking id', () =>
   withApp({}, async ({ base }) => {
     const created = await makeSeries(base);
     const route = `${base}/bookings/series/${created.seriesId}`;
-    for (const method of ['GET', 'PATCH', 'POST', 'PUT']) {
+    for (const method of ['GET', 'POST', 'PUT']) {
       const response = await fetch(route, { method, body: method === 'GET' ? undefined : '{}' });
       assert.equal(response.status, 404, method);
       assert.deepEqual(await response.json(), { error: 'not found' });
     }
+    // PATCH is routed (see test/series-update.test.js): an empty body is a 400 about the body, not a 404.
+    const patched = await fetch(route, { method: 'PATCH', body: '{}' });
+    assert.equal(patched.status, 400);
+    assert.deepEqual(await patched.json(), { error: 'at least one of room, title is required' });
     for (const url of [`${route}/`, `${route}/extra`, `${route}.ics`, `${base}/bookings/series/`]) {
-      const response = await fetch(url, { method: 'DELETE' });
-      assert.equal(response.status, 404, url);
+      for (const method of ['DELETE', 'PATCH']) {
+        const response = await fetch(url, { method, body: method === 'PATCH' ? '{"title":"x"}' : undefined });
+        assert.equal(response.status, 404, `${method} ${url}`);
+      }
     }
     const ics = await fetch(`${route}.ics`);
     assert.equal(ics.status, 404);

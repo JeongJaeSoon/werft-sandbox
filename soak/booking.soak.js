@@ -415,6 +415,98 @@ async function round(stats) {
     await call('DELETE', `/bookings/series/${daily.seriesId}?from=nonsense`, undefined, 400);
     await checkState();
 
+    // Changing a whole series (room and title), checked against the model: the counts and their invariant,
+    // which occurrences changed, the summary mail, and (for a refusal) that nothing at all changed.
+    async function patchSeries(seriesId, body, from, expected = 200) {
+      const before = members(seriesId);
+      const query = from === undefined ? '' : `?from=${from}`;
+      const answer = await call('PATCH', `/bookings/series/${seriesId}${query}`, body, expected);
+      if (expected !== 200) return answer;
+      const already = before.filter((item) => item.status === 'cancelled');
+      const kept = before.filter((item) => item.status === 'confirmed' && from !== undefined && Date.parse(item.end) <= at(from));
+      const targets = before.filter((item) => item.status === 'confirmed' && !kept.includes(item));
+      const next = (item) => ({
+        ...item,
+        ...('room' in body ? { room: body.room.trim() } : {}),
+        ...('title' in body ? { title: body.title.trim() } : {}),
+      });
+      const changed = targets.filter((item) => next(item).room !== item.room || next(item).title !== item.title);
+      assert.equal(answer.total, before.length);
+      assert.equal(answer.updated, changed.length);
+      assert.equal(answer.unchanged, targets.length - changed.length);
+      assert.equal(answer.alreadyCancelled, already.length);
+      assert.equal(answer.kept, kept.length);
+      assert.equal(answer.total, answer.updated + answer.unchanged + answer.alreadyCancelled + answer.kept);
+      assert.deepEqual(answer.bookings.map((item) => item.id), changed.map((item) => item.id));
+      for (const item of answer.bookings) {
+        assert.deepEqual({ room: item.room, title: item.title }, { room: next(item).room, title: next(item).title });
+        assert.equal(item.seriesId, seriesId);
+      }
+      if (changed.length === 0) assert.equal(answer.mail, null);
+      else assert.match(answer.mail.subject, new RegExp(`: ${changed.length} sessions? from `));
+      for (const item of answer.bookings) Object.assign(model.get(item.id), { room: item.room, title: item.title });
+      return answer;
+    }
+
+    // The keyed series is renamed: the model follows and the first answer of its key does not change
+    // (checkState retries it, also after the restart).
+    const renamed = await patchSeries(series.seriesId, { title: 'Study group, renamed' });
+    assert.equal(renamed.updated, series.bookings.length);
+    const renamedAgain = await patchSeries(series.seriesId, { title: ' Study group, renamed ' });
+    assert.equal(renamedAgain.updated, 0);
+    assert.equal(renamedAgain.unchanged, series.bookings.length);
+    await checkState();
+    await restart();
+    await checkState();
+
+    // A room change that collides in the middle is refused as a whole; a change only of the tail, or one
+    // that no occurrence is part of, goes through; once the blockers are cancelled the change works.
+    const mover = await createSeries(recurring({ room: 'Pat', title: 'Patch me', start: '2027-09-01T10:00:00Z', end: '2027-09-01T11:00:00Z' }));
+    const blockTwo = await create({ room: 'Pad', title: 'Block 2', start: '2027-09-08T10:30:00Z', end: '2027-09-08T11:30:00Z' });
+    const blockFour = await create({ room: 'pad', title: 'Block 4', start: '2027-09-22T09:30:00Z', end: '2027-09-22T10:30:00Z' });
+    const refusedAll = await patchSeries(mover.seriesId, { room: ' Pad ', title: 'Not this' }, undefined, 409);
+    assert.equal(refusedAll.error, 'the room is already booked at that time');
+    assert.deepEqual(refusedAll.conflicts, [
+      { id: mover.bookings[1].id, occurrence: 2, start: mover.bookings[1].start, end: mover.bookings[1].end },
+      { id: mover.bookings[3].id, occurrence: 4, start: mover.bookings[3].start, end: mover.bookings[3].end },
+    ]);
+    assert.ok(![blockTwo.id, blockFour.id].some((id) => JSON.stringify(refusedAll).includes(id)));
+    const refusedTail = await patchSeries(mover.seriesId, { room: 'Pad' }, '2027-09-10T00:00:00Z', 409);
+    assert.deepEqual(refusedTail.conflicts.map((item) => [item.occurrence, item.id]), [[2, mover.bookings[3].id]]);
+    await checkState(); // nothing moved, not even the title of the refused request
+    const pastEnd = await patchSeries(mover.seriesId, { room: 'Pad' }, '2027-09-23T00:00:00Z');
+    assert.deepEqual([pastEnd.updated, pastEnd.kept, pastEnd.mail], [0, 4, null]);
+    const titleOnly = await patchSeries(mover.seriesId, { title: 'Patched' });
+    assert.equal(titleOnly.updated, 4);
+    await cancel(blockTwo.id);
+    await cancel(blockFour.id);
+    const moved = await patchSeries(mover.seriesId, { room: ' Pad ' });
+    assert.equal(moved.updated, 4);
+    await checkState(); // GET /rooms and availability follow the new room
+    await restart();
+    await checkState();
+
+    // A cancelled occurrence is skipped, a running one is changed, a later one is kept: from in the middle.
+    await cancel(mover.bookings[2].id);
+    const partialPatch = await patchSeries(mover.seriesId, { room: 'PAD', title: 'Final' }, '2027-09-08T10:30:00Z');
+    assert.deepEqual([partialPatch.updated, partialPatch.alreadyCancelled, partialPatch.kept], [2, 1, 1]);
+    await checkState();
+
+    // Occurrences that were moved on their own (half an hour apart, in two rooms) would overlap each other in the new room are a 409 for the whole
+    // series; the same request for a known series with a bad body, or for an unknown one, is refused early.
+    const pair = await createSeries(recurring({ room: 'Pair', title: 'Pair', start: '2027-10-06T10:00:00Z', end: '2027-10-06T11:00:00Z', count: 2 }));
+    await patch(pair.bookings[1].id, { room: 'Solo', start: '2027-10-06T10:30:00Z', end: '2027-10-06T11:30:00Z' }, 200);
+    const overlapping = await patchSeries(pair.seriesId, { room: 'Duo' }, undefined, 409);
+    assert.deepEqual(overlapping.conflicts.map((item) => item.occurrence), [1, 2]);
+    assert.deepEqual(new Set(overlapping.conflicts.map((item) => item.id)), new Set(pair.bookings.map((item) => item.id)));
+    await patchSeries(pair.seriesId, { title: 'Pair renamed' });
+    await call('PATCH', '/bookings/series/no-such-series', { title: 'x' }, 404);
+    await call('PATCH', `/bookings/series/${pair.seriesId}`, { start: pair.bookings[0].start }, 400);
+    await call('PATCH', `/bookings/series/${pair.seriesId}`, {}, 400);
+    await call('PATCH', `/bookings/series/${pair.seriesId}?from=nonsense`, { title: 'x' }, 400);
+    await checkState();
+    await restart();
+
     // The first series: cancel from the middle, then the rest, and free its slots for new bookings.
     await cancel(series.bookings[0].id);
     const middle = await cancelSeries(series.seriesId, '2027-06-10T00:00:00Z');

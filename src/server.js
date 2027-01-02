@@ -321,14 +321,17 @@ export function createApp({
       // The segment is decoded once, here. A "<id>.ics" segment (also "<id>%2Eics") is the calendar file of
       // one booking; the check comes after decoding and before the generic /bookings/:id handling below.
       const segment = decodeSegment(match[1]);
-      if (request.method === 'GET' && segment.length > '.ics'.length && segment.endsWith('.ics')) {
+      const isIcs = segment.length > '.ics'.length && segment.endsWith('.ics');
+      if (request.method === 'GET' && isIcs) {
         const booking = store.get(segment.slice(0, -'.ics'.length));
         if (!booking) throw new BookingError(404, 'booking not found');
         return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
       }
-      if (request.method === 'GET') {
+      // HEAD answers exactly like GET for a booking id: the same checks and headers. The body is left out when
+      // the answer is written (see the end of createServer). HEAD of a ".ics" segment is not supported: 404.
+      if (request.method === 'GET' || (request.method === 'HEAD' && !isIcs)) {
         // If-None-Match is read (and a malformed one refused) before the lookup, like If-Match above. It is
-        // evaluated here only: the other GET answers ignore it.
+        // evaluated here only: the other GET and HEAD answers ignore it.
         const condition = readTagCondition(request, 'if-none-match', 'If-None-Match must be * or a list of entity-tags');
         const booking = store.get(segment);
         if (!booking) throw new BookingError(404, 'booking not found');
@@ -373,7 +376,15 @@ export function createApp({
       body = { error: status === 500 ? 'internal error' : error.message };
       if (error instanceof BookingError && error.details) body = { ...body, ...error.details };
     }
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    if (request.method === 'HEAD') {
+      // A HEAD answer has the headers its GET answer would have, including the length of that body, but no body.
+      if (text !== '') headers = { ...headers, 'content-length': Buffer.byteLength(text) };
+      response.writeHead(status, headers);
+      response.end();
+      return;
+    }
     response.writeHead(status, headers);
-    response.end(typeof body === 'string' ? body : JSON.stringify(body));
+    response.end(text);
   });
 }

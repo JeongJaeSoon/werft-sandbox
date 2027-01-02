@@ -416,19 +416,35 @@ async function round(stats) {
 
     // Recurring bookings, Idempotency-Key, series cancel and GET /rooms, all against the model.
     // They use the room "Lab" (spelled in several ways) in June to August, away from the slots above.
-    const WEEK = 7 * 24 * HOUR;
     const iso = (ms) => new Date(ms).toISOString();
     const at = (text) => Date.parse(text);
     const recurring = (extra = {}) => ({
       room: 'Lab', title: 'Study group', start: '2027-06-01T10:00:00Z', end: '2027-06-01T11:00:00Z',
       frequency: 'weekly', count: 4, ...extra,
     });
+    // TIMEZONE is the default Asia/Seoul here (no daylight saving time), and the times are far from midnight,
+    // so the UTC date is the local date. A monthly step keeps the day of the month of the first occurrence,
+    // or the last day of a shorter month, counted from the first occurrence each time.
+    const monthDay = (day, index) => {
+      const date = new Date(day);
+      const month = date.getUTCMonth() + index;
+      const last = new Date(Date.UTC(date.getUTCFullYear(), month + 1, 0)).getUTCDate();
+      return Date.UTC(date.getUTCFullYear(), month, Math.min(date.getUTCDate(), last));
+    };
     const occurrences = (input) => {
-      const step = input.frequency === 'daily' ? 24 * HOUR : WEEK; // TIMEZONE has no daylight saving time here
-      return Array.from({ length: input.count }, (_, index) => ({
-        start: iso(at(input.start) + index * step),
-        end: iso(at(input.end) + index * step),
-      }));
+      const start = at(input.start);
+      const end = at(input.end);
+      const startDay = Date.UTC(new Date(start).getUTCFullYear(), new Date(start).getUTCMonth(), new Date(start).getUTCDate());
+      const endDay = Date.UTC(new Date(end).getUTCFullYear(), new Date(end).getUTCMonth(), new Date(end).getUTCDate());
+      return Array.from({ length: input.count }, (_, index) => {
+        const day = input.frequency === 'monthly'
+          ? monthDay(startDay, index)
+          : startDay + index * (input.frequency === 'daily' ? 24 : 7 * 24) * HOUR;
+        return {
+          start: iso(day + (start - startDay)),
+          end: iso(day + (endDay - startDay) + (end - endDay)),
+        };
+      });
     };
     seriesPhase = true;
 
@@ -481,7 +497,7 @@ async function round(stats) {
     assert.deepEqual(refused.conflicts, [{ occurrence: 3, ...occurrences(first)[2] }]);
     await checkState(); // the refused series left no booking behind
     await call('POST', '/bookings/recurring', { ...first, count: 0 }, 400);
-    await call('POST', '/bookings/recurring', { ...first, frequency: 'monthly' }, 400);
+    await call('POST', '/bookings/recurring', { ...first, frequency: 'yearly' }, 400);
     await checkState();
 
     // Once the blocker is cancelled the same key and request succeed, and a retry returns the same answer.
@@ -584,6 +600,11 @@ async function round(stats) {
     assert.equal(renamedAgain.unchanged, series.bookings.length);
     await checkState();
     await restart();
+    await checkState();
+
+    // A monthly series: the day is 31 October, 30 November (clamped), 31 December and 31 January.
+    const monthly = await createSeries(recurring({ room: 'Monthly', title: 'Monthly', frequency: 'monthly', count: 4, start: '2027-10-31T10:00:00Z', end: '2027-10-31T11:00:00Z' }));
+    assert.deepEqual(monthly.bookings.map((booking) => booking.start.slice(0, 10)), ['2027-10-31', '2027-11-30', '2027-12-31', '2028-01-31']);
     await checkState();
 
     // A room change that collides in the middle is refused as a whole; a change only of the tail, or one

@@ -94,7 +94,7 @@ const KEY_RECORD_FIELDS = ['key', 'fingerprint', 'bookingId', 'response', 'creat
 const FINGERPRINT_FIELDS = ['room', 'title', 'start', 'end'];
 
 // POST /bookings/recurring: the fields of the request body and the limits of `count`.
-export const RECURRENCE_FREQUENCIES = ['daily', 'weekly'];
+export const RECURRENCE_FREQUENCIES = ['daily', 'weekly', 'monthly'];
 export const MAX_RECURRENCE_COUNT = 52;
 const SERIES_FIELDS = ['room', 'title', 'start', 'end', 'frequency', 'count'];
 const SERIES_FINGERPRINT_FIELDS = SERIES_FIELDS;

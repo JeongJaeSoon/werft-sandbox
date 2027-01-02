@@ -77,7 +77,7 @@ curl -X DELETE http://127.0.0.1:3000/bookings/$ID   # cancel it
 
 Cancelling answers with the booking and `"status": "cancelled"`. Cancelled bookings no longer appear in the list and no longer block the room.
 
-To book the same slot on several days or weeks at once (all or none), use `POST /bookings/recurring` with `frequency` (`daily` or `weekly`) and `count` (1 to 52):
+To book the same slot on several days or weeks at once (all or none), use `POST /bookings/recurring` with `frequency` (`daily`, `weekly` or `monthly`) and `count` (1 to 52):
 
 ```sh
 curl -X POST http://127.0.0.1:3000/bookings/recurring \
@@ -85,7 +85,7 @@ curl -X POST http://127.0.0.1:3000/bookings/recurring \
   -d '{"room":"A","title":"Reading group","start":"2027-03-24T19:00:00+09:00","end":"2027-03-24T21:00:00+09:00","frequency":"weekly","count":3}'
 ```
 
-The answer is `201` with a `seriesId`, the `bookings` (one per occurrence, each with that `seriesId`) and one summary `mail`. Occurrences keep the local time of day in `TIMEZONE`, also when the clocks change. If one occurrence collides with an existing booking, nothing is booked and the `409` lists every colliding occurrence in `conflicts`. Each occurrence can be changed or cancelled like any other booking. `GET /bookings?seriesId=$SERIES_ID&includeCancelled=true` lists a whole series, `PATCH /bookings/series/$SERIES_ID` changes the `room` and/or `title` of all its confirmed occurrences at once (all or none; `409` if the new room collides), and `DELETE /bookings/series/$SERIES_ID` cancels them at once (both take `?from=<time>` to leave alone the occurrences that end at or before it). Details are in [docs/booking.md](docs/booking.md#recurring-bookings) and [Updating a series](docs/booking.md#updating-a-series).
+The answer is `201` with a `seriesId`, the `bookings` (one per occurrence, each with that `seriesId`) and one summary `mail`. Occurrences keep the local time of day in `TIMEZONE`, also when the clocks change. `monthly` keeps the day of the month and uses the last day of a shorter month (31 January, 28 February, 31 March). If one occurrence collides with an existing booking, nothing is booked and the `409` lists every colliding occurrence in `conflicts`. Each occurrence can be changed or cancelled like any other booking. `GET /bookings?seriesId=$SERIES_ID&includeCancelled=true` lists a whole series, `PATCH /bookings/series/$SERIES_ID` changes the `room` and/or `title` of all its confirmed occurrences at once (all or none; `409` if the new room collides), and `DELETE /bookings/series/$SERIES_ID` cancels them at once (both take `?from=<time>` to leave alone the occurrences that end at or before it). Details are in [docs/booking.md](docs/booking.md#recurring-bookings) and [Updating a series](docs/booking.md#updating-a-series).
 
 To avoid overwriting a change made by another client, read a booking with `GET /bookings/:id`, which sends an `ETag` header, and send it back as `If-Match` with `PATCH` or `DELETE /bookings/:id`. A booking that changed in the meantime gives `412`; without the header nothing is checked. The same `ETag` can be sent as `If-None-Match` on `GET /bookings/:id`: an unchanged booking then answers `304 Not Modified` with no body. The `ETag` is worked out from the booking, so the file format does not change. Details are in [docs/booking.md](docs/booking.md#conditional-updates-etag-and-if-match).
 

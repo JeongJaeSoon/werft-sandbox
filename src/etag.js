@@ -26,7 +26,8 @@ function skip(pattern, text, position) {
   return pattern.lastIndex;
 }
 
-// Parses the values of the If-Match header lines of one request (`values` is every line, in order).
+// Parses the values of the If-Match (or If-None-Match, the same grammar) header lines of one request (`values`
+// is every line, in order).
 // Repeated lines are one list (RFC 9110), but each line must itself be a valid non-empty list: an empty line,
 // an empty list item (`"a", ` or `, "a"`), anything that is not `*` or an entity-tag, and `*` together with
 // another item (in one line or across lines) are invalid. Returns `undefined` when there is no line,
@@ -57,4 +58,14 @@ export function parseIfMatch(values) {
 export function ifMatchAllows(condition, etag) {
   if (condition.any) return true;
   return condition.tags.some((tag) => tag === etag);
+}
+
+// Whether the If-None-Match condition matches the booking whose current ETag is `etag` (always strong). `*`
+// matches any booking that exists. Otherwise the comparison is weak (RFC 9110): the `W/` prefix is ignored on
+// both sides, so `W/"..."` matches the strong ETag with the same value. A match means `304 Not Modified`.
+export function ifNoneMatchMatches(condition, etag) {
+  if (condition.any) return true;
+  const strong = (tag) => tag.replace(/^W\//, '');
+  const current = strong(etag);
+  return condition.tags.some((tag) => strong(tag) === current);
 }

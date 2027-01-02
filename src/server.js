@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
-import { etagOf, ifMatchAllows, parseIfMatch } from './etag.js';
+import { etagOf, ifMatchAllows, ifNoneMatchMatches, parseIfMatch } from './etag.js';
 import { bookingsToIcs } from './ics.js';
 import { confirmationMail, seriesConfirmationMail } from './mail.js';
 import { expandRecurrence } from './recurrence.js';
@@ -31,14 +31,21 @@ function readIdempotencyKey(request) {
 // stored booking, or `undefined` when there is no header (no condition). `rawHeaders` is used so that every
 // repeated line is seen: they are one list (RFC 9110), but each must be valid, see `parseIfMatch`.
 function readIfMatch(request) {
+  const condition = readTagCondition(request, 'if-match', 'If-Match must be * or a list of entity-tags');
+  if (condition === undefined) return undefined;
+  return (booking) => ifMatchAllows(condition, etagOf(toJson(booking)));
+}
+
+// Parses every line of one conditional header (`name` in lower case) with the strict grammar of `parseIfMatch`.
+// Returns `undefined` when the header is absent; a malformed one is a 400 with `message`.
+function readTagCondition(request, name, message) {
   const values = [];
   for (let index = 0; index < request.rawHeaders.length; index += 2) {
-    if (request.rawHeaders[index].toLowerCase() === 'if-match') values.push(request.rawHeaders[index + 1]);
+    if (request.rawHeaders[index].toLowerCase() === name) values.push(request.rawHeaders[index + 1]);
   }
   const condition = parseIfMatch(values);
-  if (condition === undefined) return undefined;
-  if (condition === null) throw new BookingError(400, 'If-Match must be * or a list of entity-tags');
-  return (booking) => ifMatchAllows(condition, etagOf(toJson(booking)));
+  if (condition === null) throw new BookingError(400, message);
+  return condition;
 }
 
 async function readJson(request) {
@@ -320,10 +327,18 @@ export function createApp({
         return [200, bookingsToIcs([booking]), ICS_ITEM_HEADERS];
       }
       if (request.method === 'GET') {
+        // If-None-Match is read (and a malformed one refused) before the lookup, like If-Match above. It is
+        // evaluated here only: the other GET answers ignore it.
+        const condition = readTagCondition(request, 'if-none-match', 'If-None-Match must be * or a list of entity-tags');
         const booking = store.get(segment);
         if (!booking) throw new BookingError(404, 'booking not found');
         const json = toJson(booking);
-        return [200, json, withEtag(json)];
+        const etag = etagOf(json);
+        if (condition && ifNoneMatchMatches(condition, etag)) {
+          // 304 has no body and no Content-Type; it keeps the ETag and the two no-store/nosniff headers.
+          return [304, '', { etag, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }];
+        }
+        return [200, json, { ...JSON_HEADERS, etag }];
       }
       // If-Match is checked for PATCH and DELETE only. A malformed header is a 400 before the body is read;
       // the comparison itself is done inside the store, in the same synchronous step as the change.

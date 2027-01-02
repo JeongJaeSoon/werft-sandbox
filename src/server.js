@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { freeSlots } from './availability.js';
 import { bookingsToCsv } from './csv.js';
+import { etagOf, ifMatchAllows, parseIfMatch } from './etag.js';
 import { bookingsToIcs } from './ics.js';
 import { confirmationMail, seriesConfirmationMail } from './mail.js';
 import { expandRecurrence } from './recurrence.js';
@@ -24,6 +25,20 @@ function readIdempotencyKey(request) {
     throw new BookingError(400, 'Idempotency-Key must be 1 to 255 visible ASCII characters');
   }
   return key;
+}
+
+// Reads the If-Match header of PATCH and DELETE /bookings/:id and returns the function `store` calls with the
+// stored booking, or `undefined` when there is no header (no condition). `rawHeaders` is used so that every
+// repeated line is seen: they are one list (RFC 9110), but each must be valid, see `parseIfMatch`.
+function readIfMatch(request) {
+  const values = [];
+  for (let index = 0; index < request.rawHeaders.length; index += 2) {
+    if (request.rawHeaders[index].toLowerCase() === 'if-match') values.push(request.rawHeaders[index + 1]);
+  }
+  const condition = parseIfMatch(values);
+  if (condition === undefined) return undefined;
+  if (condition === null) throw new BookingError(400, 'If-Match must be * or a list of entity-tags');
+  return (booking) => ifMatchAllows(condition, etagOf(toJson(booking)));
 }
 
 async function readJson(request) {
@@ -178,6 +193,8 @@ const ICS_HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
 };
+// The answers that describe one booking carry its ETag (see `etag.js`).
+const withEtag = (booking) => ({ ...JSON_HEADERS, etag: etagOf(booking) });
 const ICS_ITEM_HEADERS = { ...ICS_HEADERS, 'content-disposition': 'attachment; filename="booking.ics"' };
 
 export function createApp({
@@ -270,7 +287,8 @@ export function createApp({
             mail: confirmationMail(booking, { from, timeZone }),
           }),
         });
-        return [201, response];
+        // A retry gets the stored answer, so its ETag is worked out from that answer, not from the booking now.
+        return [201, response, withEtag(response.booking)];
       }
     }
     // Changes the room and/or title of a whole series (PATCH), or cancels it (DELETE). `from` is checked before
@@ -304,15 +322,23 @@ export function createApp({
       if (request.method === 'GET') {
         const booking = store.get(segment);
         if (!booking) throw new BookingError(404, 'booking not found');
-        return [200, toJson(booking)];
+        const json = toJson(booking);
+        return [200, json, withEtag(json)];
       }
+      // If-Match is checked for PATCH and DELETE only. A malformed header is a 400 before the body is read;
+      // the comparison itself is done inside the store, in the same synchronous step as the change.
       if (request.method === 'PATCH') {
-        const { booking, changed } = store.update(segment, await readJson(request));
+        const ifMatch = readIfMatch(request);
+        const { booking, changed } = store.update(segment, await readJson(request), { ifMatch });
         // Every field of the mail comes from room, title, start or end, so any real change renews it.
         const mail = changed ? confirmationMail(booking, { from, timeZone }) : null;
-        return [200, { booking: toJson(booking), mail }];
+        const json = toJson(booking);
+        return [200, { booking: json, mail }, withEtag(json)];
       }
-      if (request.method === 'DELETE') return [200, toJson(store.cancel(segment))];
+      if (request.method === 'DELETE') {
+        const json = toJson(store.cancel(segment, { ifMatch: readIfMatch(request) }));
+        return [200, json, withEtag(json)];
+      }
     }
     throw new BookingError(404, 'not found');
   }
